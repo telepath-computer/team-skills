@@ -39,7 +39,7 @@ Use this wording with the task filled in:
 > workers or reviewers are thinking or working, or tests or builds are running;
 > even twenty minutes of reasoning or many quiet supervisor turns is a normal
 > wait, not evidence of a blocker. When no immediate supervisory action remains,
-> await relevant agents' Herdr state changes with a five-minute timeout by default.
+> await relevant agents' status changes with a five-minute timeout by default.
 > Use a shorter or longer timeout when the user requests it. Reassess the whole
 > assignment on either an event or timeout; timeout alone is not a blocker.
 > The user can press Escape to interrupt the supervisor for immediate input.

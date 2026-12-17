@@ -1,24 +1,24 @@
 # Worker — Codex (herdr)
 
-OpenAI Codex CLI as a supervised herdr agent.
+OpenAI Codex CLI as a supervised herdr-core agent.
 
 ## 1. Launch and identity
 
-Launch with `supervisr dispatch <name> --kind codex`. Default flags: `--yolo -m gpt-6-astra -c model_reasoning_effort=xhigh` (`--yolo` = `--dangerously-bypass-approvals-and-sandbox`; override model with `--model`, effort with `--effort`). Codex accepts a positional first prompt, but `dispatch` handles the first prompt after readiness like the other kinds.
+Launch with `supervisr dispatch <name> --kind codex`. Default flags: `--no-daemon --yolo -m gpt-6.2-astra -c model_reasoning_effort=xhigh` (`--no-daemon` keeps its commands in its own terminal's environment even when a shared Codex daemon is running; `--yolo` = `--dangerously-bypass-approvals-and-sandbox`; override model with `--model`, effort with `--effort`). Codex accepts a positional first prompt, but `dispatch` handles the first prompt after readiness like the other kinds.
 
-**Session id / transcript.** herdr's Codex integration reports the session id (install once: `herdr integration install codex`). Rollout at `~/.codex/sessions/YYYY/MM/DD/rollout-<ISO-ts>-<session-id>.jsonl`; the first line is `session_meta` with `payload.id`/`payload.cwd`. Codex does not write the rollout until its first turn.
+**Session id / transcript.** supervisr reads the session id from the rollout file the Codex process keeps open — its main thread's, not a sub-agent thread's (a sub-agent's `session_meta` carries `parent_thread_id`). Rollout at `~/.codex/sessions/YYYY/MM/DD/rollout-<ISO-ts>-<session-id>.jsonl`; the first line is `session_meta` with `payload.id`/`payload.cwd`. Codex does not create the rollout until its first prompt, so a fresh Codex shows no session until then.
 
-**First-launch gates (one-time per host).** After `herdr integration install codex`, the first codex launch shows a **"trust these hooks?"** screen (herdr reads it as *idle*, not blocked, so a dispatched prompt can land on it). Clear it once: launch codex yourself, press `t` (trust all), `esc`. Codex also shows a **directory-trust** prompt the first time in a cwd — `dispatch --trust-folder` accepts it. `supervisr send` retries `agent_not_ready` briefly so a startup banner does not fail the first prompt.
+**Startup.** Codex started with `--yolo` does not ask to trust a directory. herdr-core refuses to type into a Codex whose startup screen is still animating ("still starting: its output has not settled"); `supervisr send` retries that for up to a minute, so the first prompt waits for the banner instead of failing.
 
 ## 2. Send a message
 
-`supervisr send <name> "<message>"` via herdr `agent.prompt`; `--wait` uses herdr's effect-gate + settle. Same honest-error surfacing as the other kinds (blocked / not-ready / stalled).
+`supervisr send <name> "<message>"` pastes the message and presses Enter (`hc send`); `--wait` waits for the turn that message started. Same honest-error surfacing as the other kinds (blocked / not ready / no turn started).
 
 ## 3. Read state
 
 - **Persisted:** `supervisr watch <name>` reads the rollout. Entry shapes: `event_msg` (`task_started`, `task_complete`, `context_compacted`), `response_item` (`message`, `reasoning` → intent, `*_call`/`*_call_output` → tool call/result), `compacted`. Addressed by raw line index (`codex-r<N>`).
 - **Live:** `supervisr screen <name>` for anomaly/liveness only.
-- **Busy/idle** from rollout turn-state merged with herdr status.
+- **Busy/idle** from rollout turn-state merged with the status Codex reports to herdr-core.
 
 ## 4. Measure context fill
 
@@ -42,12 +42,12 @@ when deciding whether an idle breakpoint warrants compaction.
 
 - **Rollouts are date-bucketed** — a session that spans midnight produces a second file. supervisr re-resolves to the newest file carrying the session id, and `watch` asks for a `--reset` rather than silently jumping files.
 - **Linear, no branch model** — simpler than pi's tree.
-- **cwd identity.** Codex binds sessions by cwd (its rollout carries `payload.cwd`), so the recommended topology launches a codex worker **inside its own worktree** (unlike claude/pi, which home in the parent). With herdr's session-id reporting this matters less than under superv, but keep codex workers in distinct cwds to be safe. `dispatch --worktree` (which sets the pane cwd to the worktree) satisfies this naturally.
-- **Submission after a startup banner** — an "update available" banner can consume the first keystrokes; `supervisr send`'s retry and dispatch's interactive-ready gate handle it.
+- **cwd identity.** Codex binds sessions by cwd (its rollout carries `payload.cwd`), so the recommended topology launches a codex worker **inside its own worktree** (unlike claude/pi, which home in the parent). supervisr finds the session from the process, so this matters less, but keep codex workers in distinct folders to be safe. `dispatch --worktree` (which starts the worker in the worktree) satisfies this naturally.
+- **Submission after a startup banner** — an "update available" banner can consume the first keystrokes; `supervisr send` retries while herdr-core reports that the startup output has not settled.
 
 ## 7. Done signals
 
-- `event_msg.task_complete` for the active turn; final assistant `response_item.message`; `supervisr status` `turn=idle` and herdr `done`/`idle`.
+- `event_msg.task_complete` for the active turn; final assistant `response_item.message`; `supervisr status` `turn=idle` and status `done`/`idle`.
 - Assistant messages with `phase: commentary` are progress within an active turn.
   They are not completion signals; `supervisr` keeps the transcript verdict busy.
 
@@ -62,7 +62,7 @@ limits; the supervisor relays findings and directs implementation.
 
 ## 8. Stepping away / resume
 
-herdr persists; a restart relaunches with `codex resume <id>` from the reported session id. No pause/resume CLI. End with `supervisr stop <name> --close-pane`. (`codex exec resume <thread-id>` remains available for a one-shot supervisor verification query outside the TUI.)
+herdr-core keeps the terminal running while nobody is attached. To end a worker and bring it back later, `supervisr stop <name> --close` prints its session id and `supervisr resume <id>` restarts it with `codex resume`, the launch defaults, and its folder, model and effort. (`codex exec resume <thread-id>` remains available for a one-shot supervisor verification query outside the TUI.)
 
 ## 9. Kickoff facts (Codex)
 

@@ -10,14 +10,14 @@ A Claude Code supervisor must not launch work in a subagent inside its own
 Claude Code process, through the `Agent` tool, a fork, a workflow or any similar
 in-harness mechanism, unless the user specifically tells it to for that piece of
 work. Every agent it starts, whether a worker, a reviewer or a researcher,
-runs as a separate process in its own herdr pane, launched with
+runs as a separate process in its own herdr-core terminal, launched with
 `supervisr dispatch` and supervised as this skill directs.
 
 The reason: even in bypass-permissions mode, agents still occasionally run
 into permission prompts. An agent that isn't a separate process, watched by an
 independent supervisor who can see the prompt and act on it, waits at that
 prompt until a person happens to notice. An in-harness subagent is that kind of
-agent. Its prompt appears in the supervisor's own pane and stops the supervisor
+agent. Its prompt appears in the supervisor's own terminal and stops the supervisor
 too. `supervisr sweep` doesn't report it as blocked, and `supervisr` can't
 observe, nudge or stop it.
 

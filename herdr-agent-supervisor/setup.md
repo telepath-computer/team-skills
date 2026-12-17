@@ -1,155 +1,150 @@
 # supervisr — setup
 
-Everything the host needs before `supervisr` can supervise. Run `supervisr doctor`
-at any point; it checks every item below and prints the exact fix for whatever
-is missing.
+Everything the host needs before `supervisr` can supervise. The toolbringer skill
+sets all of it up (its *Agent supervision* section lists each item and why); this
+file explains what each piece does for supervision. Run `supervisr doctor` at any
+point; it checks every item below and names the fix for whatever is missing.
 
 ## 0. Prerequisites
 
-- **Read the `herdr` skill first** (`../herdr/SKILL.md`, installed alongside this skill). supervisr wraps only the supervision-loop slice of herdr; setup and topology use raw `herdr`, which that skill documents.
-- **herdr** installed and a server running (`herdr` starts one; `herdr session list` shows it). supervisr talks to the herdr server over its unix socket.
-- **Python 3** (stdlib only — no packages to install).
-- The agent CLIs you intend to supervise on PATH: `claude`, `codex`, `pi`.
+- **herdr-core** installed and running (`hc --version`, `hc server status`). The
+  Herdr desktop and phone apps show its terminals. supervisr drives it only
+  through the `hc` command-line tool.
+- **Python 3** (standard library only — no packages to install).
+- The agent CLIs you intend to supervise, findable from herdr-core's own
+  environment: `claude`, `codex`, `pi`. `doctor` checks this with `hc exec`,
+  because herdr-core starts agents with the environment it was started with, not
+  with your shell's.
 
-## 1. Put `supervisr` on PATH
+## 1. `scripts/` on PATH, ahead of `~/.local/bin`
 
-All examples call `supervisr` as a bare command, and dispatched workers never
-need it. Add the skill's `scripts/` dir to PATH persistently, for login shells
-(so it reaches `bash -lc`, hooks, and spawned agents), idempotently. On a stock
-bash host:
+All examples call `supervisr` as a bare command. The same directory holds this
+skill's `hc` wrapper, which passes every `hc` command to the real one in
+`~/.local/bin` except `hc run` of a coding agent: that it refuses, pointing at
+`supervisr dispatch`, because an agent started with plain `hc run` gets none of
+the launch settings and is not recorded as anyone's worker. The wrapper only
+works when this directory comes before `~/.local/bin` on PATH in every way a
+shell starts, which toolbringer arranges. Verify: `command -v supervisr hc` both
+name this skill's `scripts/`.
 
-```bash
-DIR="$(cd "$(dirname "$(readlink -f ~/.claude/skills/herdr-agent-supervisor 2>/dev/null || echo .)")" && pwd)"
-# or just use the real path to this skill's scripts/ dir:
-echo 'export PATH="$HOME/workspace/artifact-stash/skills/herdr-agent-supervisor/scripts:$PATH"' >> ~/.profile
-export PATH="$HOME/workspace/artifact-stash/skills/herdr-agent-supervisor/scripts:$PATH"   # this shell
-```
+## 2. herdr-core types nothing on its own
 
-Verify: `command -v supervisr`.
+`~/.config/herdr-core/config.toml` must contain `notes = false`. Without it,
+herdr-core types a note into a parent terminal whenever one of its children
+finishes, blocks or exits, and that text lands in the parent's input like a
+person's typing — including into a supervisor where the user has half typed a
+message. supervisr's dispatch also passes `--no-notify`, but the setting covers
+terminals started any other way.
 
-## 2. Install herdr's agent integrations — REQUIRED
+Messages an agent sends on purpose (`supervisr send`, `hc send`) still go through.
+While the user has an unsent draft in the target terminal, herdr-core holds such a
+message until 60 seconds after their last keystroke, then delivers it, and the
+draft goes out with it. That is the accepted behavior for deliberate messages,
+which is one reason workers must never message their supervisor (see `SKILL.md`).
 
-This is the load-bearing step. **herdr learns a worker's native session id from
-its agent integration hook.** Without the session id, supervisr cannot find the
-worker's transcript and every observation command fails with `no-session-id`.
+## 3. Launch defaults in the agents' own settings
 
-```bash
-herdr integration install claude
-herdr integration install codex
-herdr integration install pi
-herdr integration status          # each line should read "current"
-```
+`supervisr dispatch` and `resume` pass the launch settings as flags, but agents
+also get started without them (by hand, by a script). So the defaults also live
+in each agent's own settings: Claude without permission prompts on Opus 5.5 at
+xhigh (`~/.claude/settings.json`), Codex in YOLO mode on GPT-6.2-Astra at xhigh
+(`~/.codex/config.toml`), plus `features.daemon_auto_start = false` for Codex.
+`--no-daemon` is still passed on every Codex start, because a daemon that
+something else started would otherwise be joined, and Codex's commands would then
+run with that daemon's environment instead of the worker's.
 
-Install only the kinds you will actually supervise. What each writes (one-time,
-per user):
+## 4. How supervisr finds a worker's session
 
-| kind | writes | effect |
-|---|---|---|
-| claude | `~/.claude/hooks/herdr-agent-state.sh` + one `SessionStart` entry in `~/.claude/settings.json` | reports Claude's `session_id` to herdr on session start (incl. `--resume`) |
-| codex | `~/.codex/herdr-agent-state.sh`, `~/.codex/hooks.json`, a `config.toml` edit | reports the Codex session id |
-| pi | `~/.pi/agent/extensions/herdr-agent-state.ts` | reports the pi session path + working/blocked/idle |
+supervisr reads each worker's own session records to show what it said and did,
+so it needs the worker's native session id. It reads it from the worker's process,
+with no hooks to install:
 
-The hooks are inert outside herdr (they check `HERDR_ENV=1`), so they do not
-affect the same agents run in plain terminals or tmux. Uninstall with
-`herdr integration uninstall <kind>`.
+| kind | where the session id comes from |
+|---|---|
+| claude | `~/.claude/sessions/<pid>.json`, which Claude Code writes for each running process |
+| codex | the rollout file the Codex process keeps open (its main thread's, not a sub-agent's); Codex creates it at the first prompt |
+| pi | the `--session-id` that `supervisr dispatch` starts Pi with |
 
-### One-time first-launch gates (do these once per host, right after install)
+**First-launch dialogs.** Claude asks to trust a folder it has not run in before,
+and on a host where nobody has answered it yet, a Claude started with no flags
+asks once whether to make auto mode the default (answer "No, keep bypass
+permissions"). `dispatch --trust-folder` accepts the folder dialog, reading the
+screen before pressing Enter, since Claude can preselect "No, exit". Without the
+flag, `supervisr screen <name>` then `supervisr answer <name> down` and `enter`.
+Codex started with `--yolo` does not ask.
 
-Installing an integration adds a hook the agent notices on its next launch, and
-some agents gate on that the first time. Clear each once and it stays cleared:
+**Note on the record formats.** supervisr reads the agents' own session files
+(`~/.claude/projects/**.jsonl`, `~/.codex/sessions/**.jsonl`,
+`~/.pi/agent/sessions/**.jsonl`). Claude Code's docs call this format internal and
+subject to change between releases; the adapters are version-tolerant but a major
+format change could require an adapter update. There is no supported alternative
+that yields per-tool-call activity.
 
-- **Codex** shows a "trust these hooks?" screen on its first launch after
-  `herdr integration install codex` (herdr reads it as *idle*, not blocked, so a
-  dispatched prompt can land on it). Clear it once: launch codex yourself, press
-  `t` (trust all), `esc`. After that, codex dispatches start a real session
-  normally.
-- **Codex / Pi directory trust.** Both prompt to trust a directory the first
-  time an agent runs in it. `dispatch --trust-folder` accepts it; without the
-  flag, `supervisr answer <name> enter`.
-- **Pi "Update Available" banner** (and a codex first-run screen) can leave a
-  just-launched agent settled-but-not-yet-accepting. `dispatch` waits on herdr's
-  own `interactive_ready` flag before sending the first prompt, so it rides over
-  these without a retry. A bare `supervisr send` to a still-settling worker
-  surfaces herdr's `not ready` honestly — just send again a moment later.
-
-Run `supervisr doctor`; a worker whose transcript resolves is past all of these.
-
-**Note on the transcript format.** supervisr reads the agents' own session
-files (`~/.claude/projects/**.jsonl`, `~/.codex/sessions/**.jsonl`,
-`~/.pi/agent/sessions/**.jsonl`) to build the activity stream. Claude Code's
-docs call this format internal and subject to change between releases; the
-adapters are version-tolerant but a major format change could require an
-adapter update. This is the same trade the `superv` tool makes — there is no
-supported alternative that yields per-tool-call activity.
-
-## 3. Install the Claude context-window sidecar — RECOMMENDED (Claude workers)
+## 5. The Claude context-window sidecar — RECOMMENDED (Claude workers)
 
 **Why it exists.** A Claude worker's transcript records how many tokens each
 turn used, but never the context-window *size*. So without this, supervisr shows
-`ctx=380k/?` — a numerator with no denominator, and no percentage. The docs
-confirm the window size is exposed in exactly one place: the Claude Code
-**statusLine** command's JSON input (`context_window.context_window_size`,
-`used_percentage`). No hook event carries it. Screen-scraping the TUI status bar
-is unreliable because the user's own statusline script controls its formatting.
+`ctx=380k/?` — a numerator with no denominator, and no percentage. The window size
+is exposed in exactly one place: the Claude Code **statusLine** command's JSON
+input (`context_window.context_window_size`, `used_percentage`). No hook event
+carries it, and screen-scraping is unreliable because the user's own statusline
+script controls its formatting.
 
 **What the sidecar does.** The visible status line is toolbringer's
-(`~/.claude/statusline.sh`, see the toolbringer skill); the sidecar piggybacks on
-it. It installs itself as the `statusLine` command. On
-every refresh Claude Code pipes it the status JSON; the sidecar records
-`context_window` + `model` per session id under supervisr's state dir (giving
-`supervisr` the exact window and Claude's own usage figure), then runs
-**whatever statusLine command you had before** with the same input, so your
-visible status bar is unchanged. If you had no statusLine — or the chained one
-fails or prints nothing — it prints a compact default line
-(toolbringer's line adds `effort:<level>` as well). `supervisr doctor` probes the
+(`~/.claude/statusline.sh`); the sidecar piggybacks on it. It installs itself as
+the `statusLine` command. On every refresh Claude Code pipes it the status JSON;
+the sidecar records `context_window` + `model` per session id under supervisr's
+state dir, then runs **whatever statusLine command you had before** with the same
+input, so your visible status bar is unchanged. If the chained command fails or
+prints nothing, it prints a compact default line. `supervisr doctor` probes the
 chained command and warns if it is broken; the fix is to re-run toolbringer's
-status line step, which reinstalls the script and repairs `statusline_chain`.
+status line step.
 
 ```bash
 supervisr setup statusline            # installs; chains any existing statusLine; backs up settings.json
 supervisr setup statusline --uninstall   # restores your previous statusLine exactly
 ```
 
-New Claude sessions pick it up automatically; already-running sessions get it on
-their next launch. Codex and pi publish their window in-band (Codex per turn in
-the rollout, pi via its model registry), so they need no sidecar. Only Claude
-has this gap.
+New Claude sessions pick it up automatically. Codex and Pi publish their window
+in their own records, so they need no sidecar.
 
-## 4. Supervisor continuation setup
+## 6. Supervisor continuation setup
 
-Select the required heartbeat file for your own supervisor harness as directed
-by `SKILL.md`. It contains that harness's prerequisites and activation procedure.
-Native Codex Goal mode requires no heartbeat-hook installation. If the user
-explicitly chooses the optional Codex Stop-hook scheduler, its installation and
-trust instructions are in [the optional reference](heartbeats/codex-stop-hook.md).
+Select the required heartbeat file for your own supervisor harness as directed by
+`SKILL.md`. It contains that harness's prerequisites and activation procedure.
+Native Codex Goal mode requires no hook installation. If the user explicitly
+chooses the optional Codex Stop-hook scheduler, its installation and trust
+instructions are in [the optional reference](heartbeats/codex-stop-hook.md).
 
-## 5. Verify
+## 7. Verify
 
 ```bash
 supervisr doctor
 ```
 
-Green means: herdr reachable, you are inside a herdr pane (so default scope
-works), the integrations you need are `current`, the sidecar is installed, and
-every agent currently in scope resolves to a transcript. Anything else prints
-the specific remediation.
+Green means: herdr-core reachable through `hc`; you are in a herdr-core terminal
+(so default scope works); `notes = false`; `hc` on PATH is this skill's wrapper;
+`claude` and `codex` are in herdr-core's environment; the sidecar is installed;
+and every agent in scope resolves to a session record. Anything else prints the
+specific remediation.
 
 ## State supervisr keeps
 
-Under `$SUPERVISR_STATE_ROOT` → `$HERDR_PLUGIN_STATE_DIR` → `$XDG_STATE_HOME/supervisr`
-→ `~/.local/state/supervisr` (first that is set):
+Under `$SUPERVISR_STATE_ROOT` → `$XDG_STATE_HOME/supervisr` →
+`~/.local/state/supervisr` (first that is set):
 
 ```
 cursors/<session-id>.json      observation cursor (survives compaction & restart)
 notes/<session-id>.md          supervisor's running notes
-sessions/<session-id>.json     resolved transcript path + last-seen name/pane cache
+sessions/<session-id>.json     resolved record path + last-seen name/terminal cache
 claude-ctx/<session-id>.json   sidecar's per-session context-window record
 statusline-sidecar.json        the previous statusLine command (so uninstall restores it)
 ```
 
-These worker records are keyed by the worker's **native session id**, never by pane id or herdr name —
-so a moved pane, a renamed agent, or a herdr restart that resumes the agent keeps
-the same cursor. Nothing is ever written inside a supervised repo.
+These worker records are keyed by the worker's **native session id**, never by
+terminal address or name — so a renamed agent, or a session resumed in a new
+terminal, keeps the same cursor and notes. Nothing is ever written inside a
+supervised repo.
 
 Name selection also keeps `name-pointer` and `name-pointer.lock` in the state
 root. This shared rotating pointer is independent of worker records and is not

@@ -29,7 +29,7 @@ invalidates the pending delay. Repeating `start` with the same interval preserve
 it. State and the last queue result live in `codex-heartbeats/` under the supervisr
 state root (`CODEX_HEARTBEAT_STATE_ROOT` can override this directory).
 
-The hook does not inspect busy/idle status or pane liveness. If another turn starts
+The hook does not inspect busy/idle status or terminal liveness. If another turn starts
 during the delay, delivery can queue behind that turn. Codex owns the background
 hook process and cancels it when the session ends. Disable heartbeats before
 ending the supervision assignment, under the lifecycle conditions in [core.md](../core.md). Queue failures are recorded by `status` and are not retried by the hook.

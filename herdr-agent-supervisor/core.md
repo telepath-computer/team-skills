@@ -222,8 +222,8 @@ produce the next result. Investigate suspected failures using evidence.
 
 ### `supervisr events` — optional event notifications
 
-`supervisr events` streams authoritative Herdr status transitions for agents in
-scope (`EVENT alice blocked`, `EVENT bob done`, `EVENT carol gone`). Where the
+`supervisr events` streams each status change the agents in
+scope report to herdr-core (`EVENT alice blocked`, `EVENT bob done`, `EVENT carol gone`). Where the
 host supports background event notifications, use it to prompt earlier
 reassessment between regular checks. Keep the harness's regular continuation
 mechanism as a backstop for missed events, hangs, or work that stalls without a
@@ -322,9 +322,9 @@ The supervisor's biggest risk is destroying its own context by ingesting the ful
 
 - **Route attention with `supervisr sweep`, then read through `supervisr watch`.** `sweep` reports liveness, context use, unread count, and the latest readable intent or conclusion for every registered worker without moving cursors. `watch` maintains a per-worker cursor and returns the unread entries that need full interpretation. Never read raw JSONL or full HTTP message histories to "get oriented."
 - **After compaction, the cursor file survives.** Load it, fetch only entries past it. Do not re-read from message 0 — that's the loop that destroys context permanently.
-- **CRITICAL — do not substitute `supervisr screen` (herdr's live pane read) for `watch` on routine sweeps.** This is the single largest avoidable drain on a supervisor's context, it compounds every heartbeat, and it is invisible while it happens. A live screen read re-ingests the same full pane of identical, unchanged tail every single time, whereas `supervisr watch` with a current cursor costs almost nothing — literally `(no new entries)` for an idle worker. Across several workers on a two-minute heartbeat that is the difference between a few bytes and hundreds of thousands of tokens an hour of pure duplication. The cursor exists precisely so an idle worker is nearly free to observe; a raw screen read throws that away. (herdr's own `agent read` is the same trap at the herdr layer — `supervisr` deliberately does not use it for observation.)
+- **CRITICAL — do not substitute `supervisr screen` (a live screen read) for `watch` on routine sweeps.** This is the single largest avoidable drain on a supervisor's context, it compounds every heartbeat, and it is invisible while it happens. A live screen read re-ingests the same full screen of identical, unchanged tail every single time, whereas `supervisr watch` with a current cursor costs almost nothing — literally `(no new entries)` for an idle worker. Across several workers on a two-minute heartbeat that is the difference between a few bytes and hundreds of thousands of tokens an hour of pure duplication. The cursor exists precisely so an idle worker is nearly free to observe; a raw screen read throws that away. (`hc read` is the same trap one layer down — `supervisr` deliberately does not use it for observation.)
 - **When `watch` prints a compact overview, follow its completion instruction — don't reach for the screen.** Every tool call remains visible on its own bounded line. If the output says `INCOMPLETE OBSERVATION`, run `supervisr watch <id>` again before judging the worker; the cursor advanced only through the entries shown. Repeat until it says `OBSERVATION COMPLETE`. A line ending in `…` has shortened content available through `supervisr detail <id> <locator>`. Use `supervisr watch <id> --reset --count N` only when deliberately discarding unread history to inspect a recent tail.
-- **`supervisr screen` is for the live channel, not the transcript.** It is the right tool for the few things the persisted log cannot show — but note herdr already turns most of them into a first-class status: a permission/approval dialog shows as `blocked` in `supervisr sweep` without a screen read. Reach for `screen` deliberately to read the *content* of a blocked dialog, or to see a compaction indicator or an unconsumed steering message — not as the default way to see what a worker is doing.
+- **`supervisr screen` is for the live channel, not the transcript.** It is the right tool for the few things the persisted log cannot show — but note the agents already report most of them as a status: a permission/approval dialog shows as `blocked` in `supervisr sweep` without a screen read. Reach for `screen` deliberately to read the *content* of a blocked dialog, or to see a compaction indicator or an unconsumed steering message — not as the default way to see what a worker is doing.
 - **Read the work product before reading the transcript.** When the supervised work lands in a
   repository, `git log --oneline`, `git diff --shortstat` against the integration branch, and the
   contents of committed working notes answer *where is everyone* exactly, for almost nothing. One pass
@@ -346,19 +346,19 @@ The supervisor's biggest risk is destroying its own context by ingesting the ful
 
 ## Filesystem conventions (single source of truth)
 
-There is **no worker registry** — herdr's `agent list` is the registry, and
+There is **no worker registry** — herdr-core's list of terminals is the registry, and
 `supervisr` state is keyed by each worker's native session id, never by a name
 you allocate:
 
 ```
 ~/.local/state/supervisr/
-  cursors/<session-id>.json    # observation cursor (survives compaction & herdr restart)
+  cursors/<session-id>.json    # observation cursor (survives compaction, restarts and resume)
   notes/<session-id>.md        # supervisor's running notes
-  sessions/<session-id>.json   # resolved transcript path + last-seen name/pane cache
+  sessions/<session-id>.json   # resolved transcript path + last-seen name/terminal cache
   claude-ctx/<session-id>.json # Claude context-window record from the statusline sidecar
 ```
 
-The state root follows `$SUPERVISR_STATE_ROOT` → `$HERDR_PLUGIN_STATE_DIR` →
+The state root follows `$SUPERVISR_STATE_ROOT` →
 `$XDG_STATE_HOME/supervisr` → `~/.local/state/supervisr`. Never write any of it
 inside a supervised repo.
 
@@ -382,7 +382,7 @@ Use `supervisr note` for significant durable observations: decisions, blockers, 
 2. Observe each relevant worker via `supervisr sweep`, then `supervisr watch` only what `sweep` flags. Use `supervisr detail` for one entry when needed.
 3. Interpret signals; distinguish worker completion from supervisor completion.
 4. Decide the next action: wait, nudge established work, correct, dispatch, review, transition, escalate, or conclude.
-5. If sending, `supervisr send` and confirm it landed (herdr's `--wait` effect-gate, or the next `sweep`). Use `supervisr note` for significant decisions/blockers/completions — not routine per-fire status.
+5. If sending, `supervisr send` and confirm it landed (`--wait`, which waits for the turn the message started, or the next `sweep`). Use `supervisr note` for significant decisions/blockers/completions — not routine per-fire status.
 6. End with a short cycle narrative (below).
 7. Apply the lifecycle policy below. Use your harness's heartbeat procedure to
    continue or stop. A worker completing changes step 4, not the overall stopping
@@ -480,28 +480,32 @@ status question, or change of direction does not itself satisfy that criterion.
 
 A worker, review, task, slice, or phase completing is not by itself a heartbeat teardown condition. Neither is a temporary wait for another agent, process, build, test, or review. If the user later supplies the required input or resumes the assignment, resume continuation using your harness's heartbeat procedure.
 
-## Stepping away — herdr persists; there is no pause/resume dance
+## Stepping away — the terminals stay up; there is no pause/resume dance
 
-herdr owns process lifecycle and persistence, so the tmux "pause/resume to free
-UI space" ritual does not exist here. To step away, **detach herdr** (`ctrl+a q`
-if you rebound the prefix, else `ctrl+b q`): panes and agents keep running, and
-reattaching — or a herdr server restart — resumes them (herdr relaunches each
-agent with its native `--resume` from the reported session id). The observation
-cursor is keyed by that session id, so it survives the restart untouched.
+herdr-core keeps every terminal and agent running whether or not anyone is
+looking, so the tmux "pause/resume to free UI space" ritual does not exist here.
+To step away, close the Herdr app or detach: the agents keep running, and the
+observation cursor is keyed by each worker's session id, so nothing is lost.
 
-To actually end a worker, `supervisr stop <name> --close-pane` — its cursor and
-notes are kept. Add `--forget` to drop them at the same time. Do it in that one
-step: state files are named by session id, and closing the pane removes the
-agent from herdr, so afterwards the name no longer resolves to anything and
+To actually end a worker, `supervisr stop <name> --close` — its cursor and notes
+are kept, and the command prints the session id. Add `--forget` to drop them at
+the same time. Do it in that one step: state files are named by session id, and
+once the terminal is gone the name no longer resolves to anything, so
 `forget <name>` has nothing to look up. If you do end up with orphaned state,
 `forget` accepts a bare session id, and passing the old name prints the ids that
 last went by it. Orphaned state from workers that ended without teardown builds
 up until someone clears it with `supervisr prune`; that is the developer's call,
 not yours — report what `doctor` says about it rather than running it. A worker
-whose session is worth keeping but whose pane you want gone can simply be closed
-— herdr can resume the session later from its id.
+whose session is worth keeping but whose terminal you want gone can simply be
+stopped with `--close`; `supervisr resume <id>` brings the session back later.
 
-**Cwd matters at resume time.** Agents inherit cwd from the resuming process, and the session metadata remembers the cwd it was created in. Resume to the stored cwd. For pi/claude workers that cwd is the stable worktrees' parent folder, so resuming there remains correct even after the task worktree has rotated or been deleted — the agent's worktree comes from its briefs, not its cwd. Only codex workers (launched inside the worktree by exception) may need `--cwd` after worktree deletion; passing `--cwd` also re-resolves and rewrites the stored transcript path by session id, or refuses if it can't.
+**Folder at resume time.** `supervisr resume` starts the session in the folder it
+ran in, read from its own records. For pi/claude workers that is the stable
+worktrees' parent folder, so it stays correct even after the task worktree has
+rotated or been deleted — the agent's worktree comes from its briefs, not its
+folder. Only codex workers (launched inside the worktree by exception) may need
+`--cwd` after the worktree is deleted; resume refuses a folder that no longer
+exists rather than guessing.
 
 ## Kickoff messages
 

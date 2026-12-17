@@ -1,13 +1,11 @@
 """Supervisr's own on-disk state: cursors, notes, per-session caches.
 
 Everything is keyed by the worker's native session id — the identity of its
-transcript — never by pane id or herdr agent name. Panes get new ids when
-moved; names can be renamed or reused; the session id survives all of that,
-including a herdr restart that relaunches the agent with `--resume`.
+transcript — never by terminal address or agent name. A resumed session gets a
+new terminal; names can be reused; the session id survives all of that.
 
 Location (first match wins):
   $SUPERVISR_STATE_ROOT
-  $HERDR_PLUGIN_STATE_DIR        (when running as a herdr plugin hook)
   $XDG_STATE_HOME/supervisr
   ~/.local/state/supervisr
 """
@@ -24,7 +22,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 
 def _root() -> Path:
-    for var in ("SUPERVISR_STATE_ROOT", "HERDR_PLUGIN_STATE_DIR"):
+    for var in ("SUPERVISR_STATE_ROOT",):
         value = os.environ.get(var)
         if value:
             return Path(value)
@@ -132,9 +130,9 @@ def sessions_named(name: str) -> List[Dict[str, Any]]:
     """Cached session records whose agent was last seen under `name`, newest first.
 
     State is keyed by session id, so a bare agent name normally resolves through
-    herdr. Once the agent is gone from herdr — its pane closed, the server
-    restarted without it — this cache is the only remaining way to get from a
-    name back to the session ids its state is filed under.
+    herdr-core. Once the agent's terminal is gone, this cache is the only
+    remaining way to get from a name back to the session ids its state is filed
+    under.
     """
     out: List[Dict[str, Any]] = []
     for p in SESSIONS_DIR.glob("*.json"):
