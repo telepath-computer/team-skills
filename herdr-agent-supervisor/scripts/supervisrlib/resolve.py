@@ -1,10 +1,9 @@
-"""AgentInfo (from herdr) → Source (a worker's transcript identity).
+"""Agent record (from herdr-core) → Source (a worker's transcript identity).
 
-Identity comes from the native session id herdr learned through its agent
-integrations (`herdr integration install claude|codex|pi`). For Claude
-there is a second, hook-free path: Claude Code writes
-~/.claude/sessions/<pid>.json, and herdr can tell us the pane's foreground pid.
-Nothing here ever picks "the newest file in the directory".
+The native session id comes from the agent's own process (see hc.as_agent):
+Claude Code's ~/.claude/sessions/<pid>.json, the rollout file Codex keeps open,
+or the --session-id Pi was started with. Nothing here ever picks "the newest
+file in the directory".
 """
 
 from __future__ import annotations
@@ -17,7 +16,6 @@ from .adapters import SUPPORTED_KINDS, Source
 from .adapters import claude as claude_ad
 from .adapters import codex as codex_ad
 from .adapters import pi as pi_ad
-from .herdr import Client
 
 
 class ResolveError(ValueError):
@@ -26,25 +24,7 @@ class ResolveError(ValueError):
         self.reason = reason  # unsupported-kind | no-session-id | no-transcript
 
 
-def _claude_session_from_pane(client: Client, pane_id: str):
-    try:
-        info = client.pane_process_info(pane_id)
-    except Exception:
-        return None, None
-    for proc in info.get("foreground_processes") or []:
-        name = str(proc.get("name") or "")
-        if name == "claude" or name.endswith("/claude"):
-            try:
-                pid = int(proc.get("pid"))
-            except (TypeError, ValueError):
-                continue
-            meta = claude_ad.session_from_pid(pid)
-            if meta and meta.get("sessionId"):
-                return str(meta["sessionId"]), meta.get("cwd")
-    return None, None
-
-
-def resolve(client: Client, agent: Dict[str, Any]) -> Source:
+def resolve(agent: Dict[str, Any]) -> Source:
     kind = str(agent.get("agent") or "")
     if kind not in SUPPORTED_KINDS:
         raise ResolveError("unsupported-kind", f"agent kind '{kind or '?'}' has no transcript adapter")
@@ -52,16 +32,11 @@ def resolve(client: Client, agent: Dict[str, Any]) -> Source:
     sid = sess.get("value") if sess.get("kind") == "id" else None
     sess_path = Path(sess["value"]) if sess.get("kind") == "path" and sess.get("value") else None
     cwd = agent.get("cwd")
-    pane_id = agent.get("pane_id") or ""
 
     if kind == "claude":
         if not sid:
-            sid, meta_cwd = _claude_session_from_pane(client, pane_id)
-            cwd = cwd or meta_cwd
-        if not sid:
             raise ResolveError("no-session-id",
-                               "herdr has no session id for this Claude pane and ~/.claude/sessions/<pid>.json "
-                               "was not found — is `herdr integration install claude` done, and has the agent started?")
+                               "no ~/.claude/sessions/<pid>.json for this Claude process — has it finished starting?")
         cached = state.load_session_cache(sid) or {}
         path = Path(cached["path"]) if cached.get("path") and Path(cached["path"]).exists() else None
         path = path or claude_ad.session_path_for(sid, cwd)
@@ -74,7 +49,7 @@ def resolve(client: Client, agent: Dict[str, Any]) -> Source:
     if kind == "codex":
         if not sid:
             raise ResolveError("no-session-id",
-                               "herdr has no session id for this Codex pane — is `herdr integration install codex` done?")
+                               "this Codex has no session file open yet (Codex creates it at the first prompt)")
         cached = state.load_session_cache(sid) or {}
         path = Path(cached["path"]) if cached.get("path") and Path(cached["path"]).exists() else None
         fresh = codex_ad.session_path_for(sid, cwd)
@@ -95,7 +70,7 @@ def resolve(client: Client, agent: Dict[str, Any]) -> Source:
             sid = pi_ad.filename_session_id(sess_path) or sess_path.stem
         if not sid:
             raise ResolveError("no-session-id",
-                               "herdr has no session reference for this pi pane — is `herdr integration install pi` done?")
+                               "this Pi was not started with --session-id, so its session is unknown")
         cached = state.load_session_cache(sid) or {}
         path = Path(cached["path"]) if cached.get("path") and Path(cached["path"]).exists() else None
         path = path or pi_ad.session_path_for(sid, cwd)

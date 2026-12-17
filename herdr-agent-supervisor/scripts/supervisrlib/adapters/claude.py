@@ -238,6 +238,24 @@ def turn_state(entries: List[Dict[str, Any]]) -> str:
     return "unknown"
 
 
+IDLE_COMPACTION_NOTICE = "Compacted while idle"
+
+
+def compacted_while_idle(entries: List[Dict[str, Any]]) -> bool:
+    """True when the session's last event is a compaction Claude ran while idle.
+
+    Compaction leaves its summary as a user entry, which on its own reads as a turn
+    in progress — correctly so after a compaction during a turn, when the agent
+    carries on working. Claude also compacts idle sessions before the prompt cache
+    expires, and then adds a system notice saying so after the summary."""
+    for e in reversed(entries):
+        if e.get("type") == "system" and str(e.get("content") or "").startswith(IDLE_COMPACTION_NOTICE):
+            return True
+        if e.get("type") in {"user", "assistant"}:
+            return False
+    return False
+
+
 def last_context_tokens(entries: List[Dict[str, Any]]) -> Optional[int]:
     """Prompt tokens = input + cache-read + cache-creation (additive in Claude's schema)."""
     for obj in reversed(entries):
@@ -406,13 +424,16 @@ def status_signals(src: Source) -> Dict[str, Any]:
     try:
         path = src.path
         sig["persisted_age_s"] = time.time() - path.stat().st_mtime
-        vis = visible(load_entries(path))
+        raw = load_entries(path)
+        vis = visible(raw)
     except Exception:
         return sig
     ids = [e.get("uuid") for e in vis]
     sig["unread_count"] = unread_after_id(state.load_cursor(src.sid), identity_key="session_path",
                                           identity_value=str(path), last_key="last_entry_id", ids=ids)
     sig["turn"] = turn_state(vis)
+    if sig["turn"] == "busy" and compacted_while_idle(raw):
+        sig["turn"] = "idle"
     tokens = last_context_tokens(vis)
     model = last_model(vis)
     window, side_used, source = context_window(src.sid, model)

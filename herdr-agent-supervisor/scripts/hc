@@ -1,0 +1,24 @@
+#!/bin/bash
+# hc, as agents see it: the real hc, except that `hc run` refuses to start a coding agent.
+#
+# Supervisors start agents with `supervisr dispatch`, which adds the launch settings
+# supervision relies on (skip-permissions or --yolo, model, effort, Codex's --no-daemon)
+# and records the agent as that supervisor's worker. A plain `hc run claude` gets none of
+# that, and hc's own manual suggests exactly that command, so it is refused here with a
+# pointer to `supervisr dispatch`. Every other hc command, and `hc run` for anything that
+# is not an agent (builds, tests, servers, a shell), goes to the real hc unchanged.
+#
+# This directory is on PATH ahead of ~/.local/bin (see the toolbringer skill), so this
+# file is the `hc` every shell finds. Setting HC_RUN_AGENT_WITHOUT_DISPATCH=1 for one
+# command starts an agent with plain `hc run` anyway.
+self=$0
+real=
+IFS=: read -r -a dirs <<< "$PATH"
+for d in "${dirs[@]}"; do
+  [ -n "$d" ] && [ -x "$d/hc" ] && ! [ "$d/hc" -ef "$self" ] && { real="$d/hc"; break; }
+done
+[ -n "$real" ] || { echo "hc: no hc found on PATH besides this wrapper ($self)" >&2; exit 127; }
+if [ "$1" = run ] && [ -z "$HC_RUN_AGENT_WITHOUT_DISPATCH" ]; then
+  HC_REAL="$real" python3 -I "$(dirname "$(readlink -f "$self")")/hc-run-guard.py" "${@:2}" || exit $?
+fi
+exec "$real" "$@"

@@ -1,8 +1,10 @@
-"""supervisr — the supervisor's command set, on top of herdr.
+"""supervisr — the supervisor's command set, on herdr-core.
 
 Every command a supervisor runs while supervising lives here. Observation reads
-the worker's transcript through a cursor; control goes through herdr's agent
-API. Raw `herdr` is for setup-time topology only.
+each worker's own session records through a cursor; control goes through the
+`hc` command-line tool (see hc.py). supervisr adds what hc does not do: reading
+session records, one-line summaries, notes, and starting or resuming agents with
+the user's launch settings.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -19,16 +22,19 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import state
+from . import sessions, state
+from . import where as where_mod
 from .adapters import SUPPORTED_KINDS, Source, adapter_for
-from .herdr import (METADATA_SOURCE, OWNER_TOKEN, Client, Context, HerdrError, Scope, agent_label, wait_for)
+from .hc import (KIND_LABEL, OWNER_LABEL, SPACE_LABEL, Client, Context, HcError, Scope, ScopeError,
+                 agent_label, is_mine, stopped, wait_for)
+from .names import next_name
 from .render import (MAX_RENDERED_CHARS, RECENT_COUNT_DEFAULT, clip_overview, fmt_tokens, overview_page,
                      render_entries, render_overview)
 from .resolve import ResolveError, resolve
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent.parent
 SIDE_CAR = SKILL_ROOT / "scripts" / "claude-statusline-sidecar.py"
-SETTLED = ["idle", "done", "blocked"]
+HC_WRAPPER = SKILL_ROOT / "scripts" / "hc"
 KEY_NAMES = {"enter", "esc", "escape", "tab", "space", "up", "down", "left", "right", "backspace",
              "ctrl+c", "ctrl+d", "ctrl+u", "shift+tab", "y", "n"} | {str(d) for d in range(10)}
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -36,11 +42,23 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 # Launch defaults. Deliberate choices, visible in --help; override per dispatch.
 DEFAULT_EFFORT = "xhigh"
 DEFAULT_MODEL = {
-    "claude": "claude-fable-5",
-    "codex": "gpt-5.6-sol",
+    "claude": "claude-opus-5-5",
+    "codex": "gpt-6.2-astra",
     "pi": "openai-codex/gpt-5.6-sol",   # reasoning level appended as :<effort>
 }
-DEFAULT_TAB_PLACEMENT = True   # each dispatched agent gets its own tab unless --split/--pane
+
+# Startup dialogs supervisr answers itself, each a two-choice menu read from the screen:
+# (the option to choose, the option it must never confirm by mistake, needs --trust-folder).
+STARTUP_CHOICES = [
+    ("Yes, I trust this folder", "No, exit", True),   # Claude: trust a folder
+    ("Yes, add it", "No, exit", True),                # Claude: a resumed session in a folder it has not worked in
+    # Claude's one-time offer to make auto mode the default; keep the user's bypass default.
+    ("No, keep bypass permissions", "Yes, set auto mode as my default permission mode", False),
+]
+
+# Default age cutoff for `prune`, which only ever runs when a supervisor types it.
+# Generous because a session can be resumed by id long after its terminal is gone.
+PRUNE_AFTER_DAYS = 30
 
 
 def eprint(*a: Any) -> None:
@@ -49,16 +67,15 @@ def eprint(*a: Any) -> None:
 
 class Supervisr:
     def __init__(self, args: argparse.Namespace):
-        for name, default in (("workspace", None), ("tab", None), ("owned", False), ("all", False),
-                              ("repo", False), ("include_self", False), ("session", None),
+        for name, default in (("space", None), ("owned", False), ("all", False), ("include_self", False),
                               ("json", False), ("verbose", False)):
             if not hasattr(args, name):
                 setattr(args, name, default)
         self.args = args
-        self.ctx = Context()
-        self.client = Client(session=args.session, verbose=args.verbose)
-        self.scope = Scope(self.ctx, workspace=args.workspace, tab=args.tab, owned=args.owned,
-                           all_agents=args.all, repo=args.repo, include_self=args.include_self)
+        self.client = Client(verbose=args.verbose)
+        self.ctx = Context(self.client)
+        self.scope = Scope(self.ctx, space=args.space, owned=args.owned, all_agents=args.all,
+                           include_self=args.include_self)
         self.json = bool(args.json)
 
     # -- targets ---------------------------------------------------------------
@@ -66,14 +83,25 @@ class Supervisr:
     def agent(self, target: str) -> Dict[str, Any]:
         try:
             return self.client.agent_get(target)
-        except HerdrError as e:
-            if e.code in {"agent_not_found", "target_not_found", "not_found"} or "not found" in e.message:
-                raise SystemExit(f"error: no agent '{target}' in herdr (targets are agent names or pane ids; "
-                                 f"try `supervisr sweep --all`)")
+        except HcError as e:
+            if e.code in {"agent_not_found", "not_found"} or "no terminal" in e.message:
+                raise SystemExit(f"error: no agent '{target}' in herdr-core (targets are agent names or terminal "
+                                 f"addresses like t7; try `supervisr sweep --all`)")
             raise
 
     def source(self, agent: Dict[str, Any]) -> Source:
-        return resolve(self.client, agent)
+        return resolve(agent)
+
+    def sid_of(self, agent: Dict[str, Any]) -> Optional[str]:
+        """The agent's native session id, or None if it cannot be determined.
+
+        State on disk is keyed by this, never by the agent's name, so anything
+        that touches state must resolve it while the agent is still reachable.
+        """
+        try:
+            return self.source(agent).sid
+        except Exception:
+            return (agent.get("agent_session") or {}).get("value") or None
 
     def target_source(self, target: str) -> Tuple[Dict[str, Any], Source]:
         agent = self.agent(target)
@@ -106,6 +134,10 @@ class Supervisr:
         age = sig.get("persisted_age_s", float("inf"))
         if h == "blocked":
             return "BLOCKED"
+        if h == "error":
+            return "ERROR"
+        if h == "exited":
+            return "exited"
         if h == "working":
             if t == "busy" and age > 600:
                 return "stalled?"
@@ -114,18 +146,20 @@ class Supervisr:
             return "working"
         if h in {"idle", "done"}:
             if t == "busy" and age > 20:
-                return "idle?"  # transcript expects a tool result herdr's screen does not see
+                return "idle?"  # the session record expects a tool result the program does not report
             return "done" if h == "done" else "idle"
         return {"busy": "busy?", "idle": "idle?"}.get(t, "unknown")
 
     def status_record(self, agent: Dict[str, Any], sig: Dict[str, Any], *, with_latest: bool) -> Dict[str, Any]:
         rec = {
-            "name": agent_label(agent), "kind": agent.get("agent"), "pane_id": agent.get("pane_id"),
-            "workspace_id": agent.get("workspace_id"), "herdr_status": agent.get("agent_status"),
+            "name": agent_label(agent), "kind": agent.get("agent"), "terminal": agent.get("pane_id"),
+            "space": agent.get("workspace_id"), "status": agent.get("agent_status"),
         }
         if sig.get("resolve_error"):
-            rec.update({"verdict": f"{agent.get('agent_status', '?')}", "observe": sig["resolve_error"],
+            rec.update({"verdict": self.verdict(agent, {}), "observe": sig["resolve_error"],
                         "observe_message": sig.get("resolve_message")})
+            if rec["verdict"] in {"BLOCKED", "ERROR"}:
+                rec["blocked_on"] = self.blocked_evidence(agent)
             return rec
         rec.update({
             "verdict": self.verdict(agent, sig), "turn": sig.get("turn"), "unread": sig.get("unread_count"),
@@ -136,33 +170,38 @@ class Supervisr:
         if with_latest:
             marker = sig.get("latest_marker")
             rec["latest"] = {"kind": marker[0], "text": marker[1]} if marker else None
-            if rec["verdict"] == "BLOCKED":
+            if rec["verdict"] in {"BLOCKED", "ERROR"}:
                 rec["blocked_on"] = self.blocked_evidence(agent)
         return rec
 
     def blocked_evidence(self, agent: Dict[str, Any], *, full: bool = False) -> Optional[str]:
-        """The matched blocked rule's evidence. Truncated for display; pass
-        full=True (used by dialog matching) to get the whole region + rule id,
-        so a long cwd path can't push a marker phrase into the elided middle."""
+        """What the agent is blocked on: the program's own status message, and the
+        bottom of its screen. Truncated for display; full=True (used to recognise
+        startup dialogs) returns all of it."""
+        msg = (agent.get("blocked") or {}).get("msg") or agent.get("status_msg") or ""
         try:
-            ex = self.client.agent_explain(agent.get("pane_id") or agent_label(agent))
-        except Exception:
+            screen = self.client.agent_read(agent.get("pane_id") or agent_label(agent), 30).get("text", "")
+        except Exception:  # noqa: BLE001
+            screen = ""
+        if full:
+            return f"{msg}\n{screen}".strip() or None
+        if msg:
+            text, _ = clip_overview(msg, 140, preserve_tail=True)
+            return text
+        lines = [l.strip() for l in screen.splitlines() if l.strip()]
+        if not lines:
             return None
-        for rule in ex.get("evaluated_rules") or []:
-            if rule.get("matched") and rule.get("state") == "blocked":
-                preview = (rule.get("evidence") or {}).get("region_preview") or ""
-                if full:
-                    return f"{rule.get('id', '')} {preview}"
-                text, _ = clip_overview(preview, 140, preserve_tail=True)
-                return text or rule.get("id")
-        return None
+        text, _ = clip_overview(" · ".join(lines[-3:]), 140, preserve_tail=True)
+        return text
 
     @staticmethod
     def fmt_line(rec: Dict[str, Any]) -> str:
         name = rec["name"]
         kind = rec.get("kind") or "?"
         if rec.get("observe"):
-            return f"{name:<10} {kind:<8} {str(rec.get('herdr_status') or '?'):<9} no-transcript ({rec['observe']}: {rec.get('observe_message', '')})"
+            line = (f"{name:<10} {kind:<8} {rec['verdict']:<9} no-session-record "
+                    f"({rec['observe']}: {rec.get('observe_message', '')})")
+            return line + (f" BLOCKED ON: {rec['blocked_on']}" if rec.get("blocked_on") else "")
         ctx = rec.get("ctx_tokens")
         win = rec.get("ctx_window")
         if ctx and win:
@@ -187,43 +226,57 @@ class Supervisr:
 
     # -- commands: observe -------------------------------------------------------
 
+    def live_sids(self, snapshot: Dict[str, Any]) -> List[str]:
+        """Session ids of every agent herdr-core runs now, in every space.
+
+        Pi's session is filed under the id resolution gives, which can differ from
+        the raw value, so both are kept.
+        """
+        out = []
+        for a in snapshot.get("agents") or []:
+            raw = (a.get("agent_session") or {}).get("value")
+            if raw:
+                out.append(raw)
+            sid = self.sid_of(a)
+            if sid and sid != raw:
+                out.append(sid)
+        return out
+
+    def cmd_prune(self) -> int:
+        a = self.args
+        snapshot = self.client.snapshot()
+        removed = state.prune(self.live_sids(snapshot), days=a.days,
+                              include_notes=a.notes, dry_run=a.dry_run)
+        verb = "would remove" if a.dry_run else "removed"
+        if not removed:
+            print(f"nothing to prune: no state older than {a.days} days outside herdr-core's current agents")
+            return 0
+        for kind, keys in sorted(removed.items()):
+            print(f"{verb} {len(keys)} {kind}:")
+            for k in keys[:10]:
+                print(f"  {k}")
+            if len(keys) > 10:
+                print(f"  … and {len(keys) - 10} more")
+        if not a.notes:
+            print("notes were not touched (add --notes to include them)")
+        return 0
+
     def cmd_sweep(self) -> int:
         snapshot = self.client.snapshot()
         agents = self.scope.select(snapshot)
         if not agents:
             print(f"(no agents in scope: {self.scope.describe()})")
             return 0
-        records = []
-        for a in agents:
-            sig = self.signals_for(a)
-            rec = self.status_record(a, sig, with_latest=True)
-            records.append(rec)
-            if self.args.publish and a.get("pane_id"):
-                self.publish_tokens(a["pane_id"], rec)
+        records = [self.status_record(a, self.signals_for(a), with_latest=True) for a in agents]
         if self.json:
             print(json.dumps(records, indent=1, ensure_ascii=False))
             return 0
         for rec in records:
             print(self.fmt_line(rec))
-        attention = [r["name"] for r in records if r["verdict"] in {"BLOCKED", "done", "stalled?"} or
+        attention = [r["name"] for r in records if r["verdict"] in {"BLOCKED", "ERROR", "done", "stalled?", "exited"} or
                      (r.get("unread") or 0) > 0]
         print(f"\nscope: {self.scope.describe()} · {len(records)} agents · attention: {', '.join(attention) or 'none'}")
         return 0
-
-    def publish_tokens(self, pane_id: str, rec: Dict[str, Any]) -> None:
-        tokens: Dict[str, Optional[str]] = {}
-        if rec.get("unread") is not None:
-            tokens["sv_unread"] = str(rec["unread"])
-        if rec.get("ctx_tokens") and rec.get("ctx_window"):
-            tokens["sv_ctx"] = f"{rec['ctx_tokens'] / rec['ctx_window'] * 100:.0f}%"
-        if rec.get("latest"):
-            text, _ = clip_overview(rec["latest"]["text"], 78)
-            tokens["sv_intent"] = text
-        if tokens:
-            try:
-                self.client.report_tokens(pane_id, METADATA_SOURCE, tokens, ttl_ms=15 * 60 * 1000)
-            except HerdrError as e:
-                eprint(f"warn: token publish failed for {pane_id}: {e}")
 
     def cmd_status(self) -> int:
         agent = self.agent(self.args.target)
@@ -329,32 +382,12 @@ class Supervisr:
         a = self.args
         agent = self.agent(a.target)
         lines = max(1, min(a.lines, 120))
-        read = self.client.agent_read(agent.get("pane_id") or a.target, lines)
-        text = read.get("text", "").rstrip("\n")
-        print(f"screen {agent_label(agent)} · last {lines} lines · herdr={agent.get('agent_status')} · "
-              f"liveness only — routine observation is `supervisr watch`")
+        text = self.client.agent_read(agent.get("pane_id") or a.target, lines).get("text", "").rstrip("\n")
+        msg = agent.get("status_msg")
+        print(f"screen {agent_label(agent)} · last {lines} lines · status={agent.get('agent_status')}"
+              + (f" ({msg})" if msg else "") + " · liveness only — routine observation is `supervisr watch`")
         print("-" * 72)
         print(text)
-        return 0
-
-    def cmd_explain(self) -> int:
-        agent = self.agent(self.args.target)
-        ex = self.client.agent_explain(agent.get("pane_id") or self.args.target)
-        if self.json:
-            print(json.dumps(ex, indent=1, ensure_ascii=False))
-            return 0
-        print(f"{agent_label(agent)}: agent={ex.get('agent')} status={agent.get('agent_status')} "
-              f"source={ex.get('manifest_source') or ex.get('source') or '?'}")
-        matched = [r for r in ex.get("evaluated_rules") or [] if r.get("matched")]
-        for r in matched[:3]:
-            preview, _ = clip_overview((r.get("evidence") or {}).get("region_preview") or "", 300, preserve_tail=True)
-            print(f"  matched {r.get('id')} → {r.get('state')} (prio {r.get('priority')}, region {r.get('region')})")
-            if preview:
-                print(f"    {preview}")
-        if not matched:
-            print(f"  no rule matched; fallback={ex.get('fallback_reason') or ex.get('fallback') or '?'}")
-        if ex.get("screen_detection_skip_reason"):
-            print(f"  screen detection skipped: {ex['screen_detection_skip_reason']}")
         return 0
 
     # -- commands: act -------------------------------------------------------------
@@ -380,11 +413,11 @@ class Supervisr:
         return first == "/compact" or first.startswith("/compact ")
 
     def cmd_send(self) -> int:
-        # A thin pass-through to herdr's agent.prompt. herdr types the prompt,
-        # owns readiness, and — with --wait — confirms the turn took effect
-        # (its effect-gate catches an unsubmitted composer via state_change_seq)
-        # and waits for the settled state. supervisr adds nothing here except the
-        # /compact caveat, which is knowledge herdr does not have.
+        # `hc send` pastes the text and presses Enter, whatever the agent is doing
+        # except blocked; an agent that is working takes the message as queued input.
+        # With --wait it waits for the turn this message started, so an agent that was
+        # idle before the message cannot end the wait early. supervisr adds the
+        # refusal for blocked agents and the /compact caveat.
         a = self.args
         text = self._read_message()
         agent = self.agent(a.target)
@@ -394,37 +427,35 @@ class Supervisr:
             print(f"{label} is BLOCKED at a dialog; refusing to type a prompt into it.\n"
                   f"  inspect: supervisr screen {label}\n  answer:  supervisr answer {label} <enter|esc|y|n|text>")
             return 3
-
-        wait = {"until": SETTLED, "timeout_ms": int(a.timeout * 1000)} if a.wait else None
-        sock_timeout = (a.timeout + 10) if a.wait else None
         try:
-            result = self.client.agent_prompt(target, text, wait=wait, timeout=sock_timeout)
-        except HerdrError as e:
-            if e.code == "agent_blocked":
+            res = self.client.send(target, text, wait=a.wait, timeout_s=a.timeout)
+        except HcError as e:
+            if "blocked" in e.code or "blocked" in e.message:
                 print(f"{label} is BLOCKED; nothing sent. `supervisr screen {label}` then `supervisr answer`.")
                 return 3
-            if e.code == "agent_not_ready":
-                print(f"{label} is not ready for input yet (herdr). Try again in a moment, or `supervisr screen {label}`.")
+            if e.code == "unavailable":
+                print(f"{label} is not ready for input yet: {e.message}. Try again in a moment, "
+                      f"or `supervisr screen {label}`.")
                 return 5
-            if e.code == "agent_prompt_stalled":
-                print(f"{label}: herdr saw no state change after the prompt — it may be sitting unsubmitted. "
-                      f"Inspect `supervisr screen {label}`.")
-                return 4
-            if e.code == "timeout":
-                print(f"wait: {label} still working after {a.timeout:.0f}s")
-                return 2
             raise
-        print(f"sent {len(text)} chars to {label} via herdr agent.prompt{' (+waited)' if a.wait else ''}.")
-
+        if res.get("started") is False or res.get("reason") == "not_started":
+            print(f"{label}: the message went in but no turn started — it may be sitting unsubmitted. "
+                  f"Inspect `supervisr screen {label}`.")
+            return 4
+        if a.wait and res.get("reason") == "timeout":
+            print(f"sent {len(text)} chars to {label}; still working after {a.timeout:.0f}s")
+            return 2
+        print(f"sent {len(text)} chars to {label}{' and waited for that turn to end' if a.wait else ''}.")
         if self.is_compaction_command(text):
-            print("\n!! COMPACTION SENT — its completion cannot be observed from the transcript. !!\n"
+            print("\n!! COMPACTION SENT — its completion cannot be observed from the session record. !!\n"
                   "Compaction writes no persisted entry. Do NOT re-send /compact to find out whether it worked;\n"
                   "a second compaction can discard the context the first one just rebuilt. Send the\n"
                   "post-compaction orientation message now (it queues safely), and on the next heartbeat\n"
                   f"check `supervisr screen {label}` / `supervisr status {label}` for the reduced context figure.")
             return 0
-        if a.wait and result:
-            print(self.fmt_line(self.status_record(result, self.signals_for(result), with_latest=True)))
+        if a.wait:
+            after = self.agent(target)
+            print(self.fmt_line(self.status_record(after, self.signals_for(after), with_latest=True)))
         return 0
 
     def cmd_answer(self) -> int:
@@ -433,31 +464,30 @@ class Supervisr:
         label = agent_label(agent)
         target = agent.get("pane_id") or a.target
         if agent.get("agent_status") != "blocked" and not a.force:
-            print(f"{label} is not BLOCKED (herdr={agent.get('agent_status')}); `answer` is for dialogs. "
+            print(f"{label} is not BLOCKED (status={agent.get('agent_status')}); `answer` is for dialogs. "
                   f"Use `supervisr send` for prompts, or --force.")
             return 3
         tokens = a.keys
         if all(t.lower() in KEY_NAMES for t in tokens):
-            keys = ["escape" if t.lower() == "esc" else t.lower() for t in tokens]
-            self.client.agent_send_keys(target, keys)
+            keys = ["esc" if t.lower() == "escape" else t.lower() for t in tokens]
+            self.client.keys(target, keys)
             print(f"sent keys {keys} to {label}")
         else:
             text = " ".join(tokens)
-            self.client.pane_send_text(target, text)
-            if not a.no_enter:
-                time.sleep(0.2)
-                self.client.agent_send_keys(target, ["enter"])
+            if a.no_enter:
+                self.client.type_text(target, text)
+            else:
+                self.client.send(target, text, force=True)
             print(f"typed {len(text)} chars{'' if a.no_enter else ' + Enter'} into {label}")
         time.sleep(1.0)
-        after = self.client.agent_get(target)
-        print(f"{label}: herdr={after.get('agent_status')}")
+        print(f"{label}: status={self.client.agent_get(target).get('agent_status')}")
         return 0
 
     def cmd_interrupt(self) -> int:
         agent = self.agent(self.args.target)
         target = agent.get("pane_id") or self.args.target
-        keys = ["ctrl+c"] if self.args.hard else ["escape"]
-        self.client.agent_send_keys(target, keys)
+        keys = ["ctrl+c"] if self.args.hard else ["esc"]
+        self.client.keys(target, keys)
         print(f"sent {keys} to {agent_label(agent)} (Escape cancels a running compaction — be sure none is in flight)")
         return 0
 
@@ -467,116 +497,89 @@ class Supervisr:
         return self.scope.select(self.client.snapshot())
 
     def cmd_wait(self) -> int:
+        """Return when an agent has stopped working: idle, done, blocked, error,
+        exited — whichever. There is no option to wait for one particular state."""
         a = self.args
-        until = a.until or SETTLED
-        timeout_ms = int(a.timeout * 1000) if a.timeout else None
         if len(a.targets) == 1:
             agent = self.agent(a.targets[0])
+            label = agent_label(agent)
+            res = self.client.wait_stopped(agent.get("pane_id") or a.targets[0], a.timeout)
+            if res.get("reason") == "timeout":
+                print(f"TIMEOUT {label} still working")
+                return 2
             try:
-                got = self.client.agent_wait(agent.get("pane_id") or a.targets[0], until, timeout_ms)
-            except HerdrError as e:
-                if e.code == "timeout":
-                    print("TIMEOUT")
-                    return 2
-                if e.code == "agent_not_running":
-                    print(f"EVENT {agent_label(agent)} gone")
-                    return 0
-                raise
-            print(f"EVENT {agent_label(got)} {got.get('agent_status')}")
+                after = self.client.agent_get(agent.get("pane_id") or a.targets[0])
+            except HcError:
+                print(f"EVENT {label} gone")
+                return 0
+            status = after.get("agent_status")
+            print(f"EVENT {label} {'gone' if status == 'exited' else status}")
             return 0
         agents = [self.agent(t) for t in a.targets] if a.targets else self._scope_agents()
         if not agents:
             print(f"(no agents in scope: {self.scope.describe()})")
             return 1
         for ag in agents:
-            if ag.get("agent_status") in until:
+            if stopped(ag.get("agent_status")):
                 print(f"EVENT {agent_label(ag)} {ag.get('agent_status')}")
                 return 0
-        return self._stream(agents, until, a.timeout, one_shot=True)
+        return self._stream(agents, a.timeout, one_shot=True)
 
     def cmd_events(self) -> int:
         a = self.args
         agents = [self.agent(t) for t in a.targets] if a.targets else self._scope_agents()
         print(f"READY scope={self.scope.describe()} agents={','.join(agent_label(x) for x in agents) or '-'}", flush=True)
-        return self._stream(agents, a.until or None, a.timeout, one_shot=False, rescope=not a.targets)
+        return self._stream(agents, a.timeout, one_shot=False, rescope=not a.targets)
 
-    def _stream(self, agents: List[Dict[str, Any]], until: Optional[List[str]], timeout_s: Optional[float],
-                *, one_shot: bool, rescope: bool = False) -> int:
+    @staticmethod
+    def _event_status(ev: Dict[str, Any]) -> Optional[str]:
+        data = ev.get("data") or {}
+        status = data.get("status") if isinstance(data.get("status"), dict) else data
+        return status.get("state") if isinstance(status, dict) else None
+
+    def _stream(self, agents: List[Dict[str, Any]], timeout_s: Optional[float], *, one_shot: bool,
+                rescope: bool = False) -> int:
+        """Status changes from `hc events`, one line each. With one_shot, return at the
+        first agent that stops working or goes away. Only reads; types nothing."""
         names = {ag["pane_id"]: agent_label(ag) for ag in agents}
         last = {ag["pane_id"]: ag.get("agent_status") for ag in agents}
         deadline = time.time() + timeout_s if timeout_s else None
-        while True:
-            subs = [{"type": "pane.agent_status_changed", "pane_id": pid} for pid in names]
-            subs += [{"type": "pane.closed"}, {"type": "pane.exited"}, {"type": "pane.agent_detected"}, {"type": "pane.created"}]
-            needs_rescope = False
-            idle = max(1.0, (deadline - time.time())) if deadline else 60.0
-            for ev in self.client.subscribe(subs, idle_timeout=idle):
-                if deadline and time.time() >= deadline:
-                    print("TIMEOUT", flush=True)
-                    return 2
-                if not isinstance(ev, dict):
-                    continue
-                if ev.get("type") == "timeout":
-                    continue
-                if "error" in ev:
-                    # A pane in our subscription list closed between snapshot and
-                    # subscribe. Drop it and rescope rather than killing the stream.
-                    if rescope:
-                        needs_rescope = True
-                        break
-                    eprint(f"events: {ev['error']}")
-                    return 1
-                if "result" in ev:
-                    continue  # subscription_started
-                # herdr names status events "pane.agent_status_changed" but lifecycle
-                # events "pane_closed"/"pane_exited"/"pane_created"; accept both spellings.
-                et = str(ev.get("event") or "").replace(".", "_")
-                payload = ev.get("data") if isinstance(ev.get("data"), dict) else {}
-                if et == "pane_agent_status_changed":
-                    pid = payload.get("pane_id")
-                    if pid not in names:
-                        continue
-                    # A new subscription replays recent history; trust the live status,
-                    # not the event's, so stale replays collapse into no-ops.
+        idle = 30.0 if deadline is None else max(1.0, min(30.0, deadline - time.time()))
+        for ev in self.client.events(idle_timeout=idle):
+            if deadline and time.time() >= deadline:
+                print("TIMEOUT", flush=True)
+                return 2
+            et = ev.get("type")
+            if et == "timeout":
+                continue
+            addr = ev.get("terminal")
+            if addr not in names:
+                if rescope and et in {"created", "status", "labels", "foreground"}:
                     try:
-                        status = self.client.agent_get(pid).get("agent_status")
-                    except HerdrError:
-                        status = payload.get("agent_status")
-                    if status == last.get(pid):
+                        ag = self.client.agent_get(addr)
+                    except (HcError, SystemExit):
                         continue
-                    last[pid] = status
-                    if until is None or status in until:
-                        print(f"EVENT {names[pid]} {status}", flush=True)
-                        if one_shot:
-                            return 0
-                elif et in {"pane_closed", "pane_exited"}:
-                    pid = payload.get("pane_id") or (payload.get("pane") or {}).get("pane_id")
-                    if pid in names:
-                        print(f"EVENT {names[pid]} gone", flush=True)
-                        if one_shot:
-                            return 0
-                        names.pop(pid, None)
-                        needs_rescope = True
-                        break
-                elif et in {"pane_agent_detected", "pane_created"} and rescope:
-                    needs_rescope = True
-                    break
-            if not needs_rescope:
-                # Server closed the stream: re-check scope and reconnect.
-                time.sleep(1.0)
-            if rescope:
-                try:
-                    fresh = self._scope_agents()
-                except Exception:
-                    fresh = []
-                for ag in fresh:
-                    if ag["pane_id"] not in names:
-                        names[ag["pane_id"]] = agent_label(ag)
-                        last[ag["pane_id"]] = ag.get("agent_status")
-                        print(f"EVENT {agent_label(ag)} appeared {ag.get('agent_status')}", flush=True)
-            if not names and one_shot:
-                print("(no agents left in scope)")
-                return 1
+                    if self.scope.select({"agents": [ag]}):
+                        names[addr] = agent_label(ag)
+                        last[addr] = ag.get("agent_status")
+                        print(f"EVENT {names[addr]} appeared {last[addr]}", flush=True)
+                continue
+            if et == "status":
+                status = self._event_status(ev)
+                if status is None or status == last.get(addr):
+                    continue
+                last[addr] = status
+                print(f"EVENT {names[addr]} {status}", flush=True)
+                if one_shot and stopped(status):
+                    return 0
+            elif et in {"finished", "removed", "lost"}:
+                print(f"EVENT {names.pop(addr)} gone", flush=True)
+                if one_shot:
+                    return 0
+                if not names and not rescope:
+                    return 0
+        print("(the event stream ended)")
+        return 1
 
     # -- commands: lifecycle ---------------------------------------------------------
 
@@ -588,7 +591,10 @@ class Supervisr:
         if kind == "claude":
             return ["--dangerously-skip-permissions", "--model", model, "--effort", effort] + extra
         if kind == "codex":
-            return ["--yolo", "-m", model, "-c", f"model_reasoning_effort={effort}"] + extra
+            # --no-daemon even though the config disables the daemon's auto-start: a daemon
+            # someone else started would otherwise be joined, and commands would then run
+            # with that daemon's environment instead of this terminal's.
+            return ["--no-daemon", "--yolo", "-m", model, "-c", f"model_reasoning_effort={effort}"] + extra
         if kind == "pi":
             # pi encodes the reasoning level in the model string; an explicit --model with
             # its own :level wins over --effort.
@@ -597,125 +603,246 @@ class Supervisr:
             return ["--model", model, "--session-id", f"{a.name}-{uuid.uuid4()}"] + extra
         raise SystemExit(f"unsupported kind: {kind}")
 
+    def cmd_name(self) -> int:
+        # Deliberately ignore scope: names are unique across herdr-core.
+        name = next_name(lambda: (t.get("name") for t in self.client.terminals()))
+        print(json.dumps({"name": name}) if self.json else name)
+        return 0
+
+    def _check_new_name(self, name: str) -> None:
+        if not NAME_RE.match(name):
+            raise SystemExit("name must match ^[a-z][a-z0-9_-]{0,31}$ and be unique among live terminals")
+        if any(t.get("name") == name for t in self.client.terminals()):
+            raise SystemExit(f"name '{name}' is already in use; request another with supervisr name")
+
     def cmd_dispatch(self) -> int:
         a = self.args
-        if not NAME_RE.match(a.name):
-            raise SystemExit("name must match ^[a-z][a-z0-9_-]{0,31}$ and be unique across the herdr session")
+        self._check_new_name(a.name)
         kind = a.kind
         if kind not in SUPPORTED_KINDS:
             raise SystemExit(f"--kind must be one of {', '.join(SUPPORTED_KINDS)}")
         prompt = None
         if a.prompt or a.file:
             prompt = a.prompt or Path(a.file).read_text(encoding="utf-8")
-        cwd = os.path.abspath(a.cwd) if a.cwd else None
+        cwd = os.path.abspath(a.cwd) if a.cwd else os.getcwd()
         if a.worktree:
             cwd = self._make_worktree(a.worktree, a.base, a.worktree_root)
-        launch_args = self._launch_args(kind)
-        ws = a.workspace or self.ctx.workspace_id
+        argv = [kind] + self._launch_args(kind)
+        return self._start(kind, argv, a.name, cwd, prompt=prompt)
 
-        if a.pane:
-            pane_id = a.pane
-        elif a.split:
-            # Explicit split requested; otherwise each agent gets its own tab.
-            anchor = a.split_from or self.ctx.pane_id
-            if not anchor and not ws:
-                raise SystemExit("no pane to split from: run inside herdr, or pass --split-from <pane> or --pane")
-            pane = self.client.pane_split(anchor, a.split, cwd, workspace_id=None if anchor else ws, focus=False)
-            pane_id = pane.get("pane_id")
+    def cmd_resume(self) -> int:
+        a = self.args
+        sid = a.session
+        facts = sessions.find(sid)
+        if not facts:
+            raise SystemExit(f"no Claude or Codex session {sid} found on disk")
+        if facts["subagent"]:
+            raise SystemExit(f"{sid} is a Codex sub-agent thread; resume its parent session instead")
+        holder = sessions.in_use(facts, sid)
+        if holder:
+            raise SystemExit(f"session {sid} is still open in {holder}. End that process first: two "
+                             f"processes writing one session corrupt it.")
+        kind = facts["kind"]
+        name = a.name or (state.load_session_cache(sid) or {}).get("last_name")
+        if not name:
+            raise SystemExit("pass --name: this session has no name on record")
+        self._check_new_name(name)
+        cwd = os.path.abspath(a.cwd) if a.cwd else facts.get("cwd")
+        if not cwd or not Path(cwd).is_dir():
+            raise SystemExit(f"the session's folder {cwd or '(unknown)'} does not exist; pass --cwd")
+        model = a.model or facts.get("model")
+        effort = a.effort or facts.get("effort")
+        extra = list(a.agent_args or [])
+        if kind == "claude":
+            if not (model and effort):
+                raise SystemExit("the session has no reply on record to take the model and effort from; "
+                                 "pass --model and --effort")
+            argv = ["claude", "--dangerously-skip-permissions", "--model", model, "--effort", effort,
+                    *extra, "--resume", sid]
         else:
-            if not ws:
-                raise SystemExit("a new tab needs a workspace: run inside herdr, or pass --workspace "
-                                 "(or place the agent yourself with --split/--pane)")
-            res = self.client.tab_create(ws, a.tab_label or a.name, cwd, focus=False)
-            pane_id = (res.get("root_pane") or {}).get("pane_id")
-        if not pane_id:
-            raise SystemExit("could not determine the new pane id from herdr's response")
-        print(f"pane {pane_id}" + (f" cwd={cwd}" if cwd else ""))
+            argv = ["codex", "resume", "--no-daemon", "--yolo"]
+            argv += (["-m", model] if model else []) + ([f"-c", f"model_reasoning_effort={effort}"] if effort else [])
+            argv += [*extra, sid]
+        print(f"resuming {kind} session {sid} ({facts['path']})")
+        prompt = a.prompt or (Path(a.file).read_text(encoding="utf-8") if a.file else None)
+        return self._start(kind, argv, name, cwd, prompt=prompt, expect_session=sid)
 
-        if cwd and a.pane:
-            # an existing shell pane: move it to the requested directory first
-            self.client.pane_send_text(pane_id, f"cd {shlex.quote(cwd)}\n")
-            time.sleep(0.3)
+    def _space_of(self, address: str, depth: int = 0) -> Optional[str]:
+        """The Herdr app space this terminal is in: its own space label, or the nearest
+        ancestor's. None if neither it nor any ancestor has one."""
+        try:
+            t = self.client.terminal(address)
+        except HcError:
+            return None
+        space = (t.get("labels") or {}).get(SPACE_LABEL)
+        if space:
+            return space
+        return self._space_of(t["parent"], depth + 1) if t.get("parent") and depth < 8 else None
 
-        print(f"starting {kind} as '{a.name}': {kind} {' '.join(shlex.quote(x) for x in launch_args)}")
-        deadline = time.time() + 15.0
-        while True:
+    def _placement(self, kind: str, name: str) -> Tuple[Optional[str], Dict[str, str]]:
+        """Parent and labels for a new agent. Every agent gets a space label, so the
+        Herdr app opens it as a tab in that space. A child also shows under its parent
+        in the app's agents list; a child with no space label is listed there only, with
+        no tab, until someone clicks it and picks a place for it.
+
+        Normally the agent is the caller's child and goes in the caller's space. --parent T
+        makes it T's child and T's worker (moving a supervisor's workers), in T's space;
+        --no-parent makes it nobody's (starting a supervisor), in the caller's space.
+        --space ID overrides the space in every case."""
+        a = self.args
+        if getattr(a, "no_parent", False):
+            parent, owner = None, None
+        elif getattr(a, "parent", None):
             try:
-                res = self.client.agent_start(a.name, kind, pane_id, launch_args, timeout_ms=int(a.start_timeout * 1000))
-                break
-            except HerdrError as e:
-                # A freshly split pane's shell (prompt init, rc files) is briefly "not an
-                # available shell"; give it a few seconds before giving up.
-                if e.code in {"agent_pane_busy", "agent_pane_unavailable"} and time.time() < deadline:
-                    time.sleep(0.5)
-                    continue
-                raise SystemExit(f"agent start failed: {e}\n  the pane {pane_id} is left as-is for inspection")
-        agent = res.get("agent") or {}
-        print(f"started: {agent_label(agent)} pane={agent.get('pane_id')} herdr={agent.get('agent_status')}")
-        self._stamp_owner(pane_id)
+                parent = owner = self.client.terminal(a.parent)["address"]  # a name becomes its address
+            except HcError as e:
+                raise SystemExit(f"--parent {a.parent}: {e.message}")
+        else:
+            parent, owner = self.ctx.pane_id, (self.ctx.pane_id or None)
+        labels = {KIND_LABEL: kind}
+        if owner:
+            labels[OWNER_LABEL] = owner
+        space = a.space or (self._space_of(parent) if parent else self.ctx.workspace_id)
+        if not space:
+            where = f"its parent {parent} is in no Herdr app space" if parent else "there is no parent and no space"
+            raise SystemExit(f"refusing to start '{name}': {where}, so the Herdr app would not give it a tab. "
+                             f"Pass --space <id> (an id the app has not seen, `sp` plus 32 hex digits, "
+                             f"makes a new space).")
+        labels[SPACE_LABEL] = space
+        return parent, labels
 
-        agent = self._await_ready(a.name, pane_id, a.start_timeout, trust_folder=a.trust_folder)
+    def _start(self, kind: str, argv: List[str], name: str, cwd: str, *, prompt: Optional[str],
+               expect_session: Optional[str] = None) -> int:
+        """Start an agent in a new herdr-core terminal and wait until it can take input.
+
+        It becomes this terminal's child, so the app lists it under this one and opens
+        it as a tab in this terminal's space, but it keeps running if this one ends; herdr-core types nothing about it into this
+        terminal. It is labelled with its owner, so `--owned` scope and `adopt` work."""
+        a = self.args
+        parent, labels = self._placement(kind, name)
+        print(f"starting {kind} as '{name}' in {cwd}: {shlex.join(argv)}")
+        try:
+            t = self.client.run(argv, cwd=cwd, name=name, labels=labels, parent=parent)
+        except HcError as e:
+            raise SystemExit(f"agent start failed: {e}")
+        addr = t.get("address") or name
+        print(f"started: {name} terminal={addr}"
+              + (f" (child of {parent}, keeps running if {parent} ends)" if parent else ""))
+        agent = self._await_ready(name, addr, a.start_timeout, trust_folder=a.trust_folder)
         if agent is None:
             return 3
-
         if prompt:
-            self.args.target = a.name
+            self.args.target = name
             self.args.message = prompt
             self.args.file = None
-            self.args.wait = a.wait
-            self.args.timeout = a.timeout
             rc = self.cmd_send()
-            if rc in (3, 5):   # blocked / not-ready: could not deliver
+            if rc in (3, 4, 5):
                 return rc
-        sid = wait_for(lambda: ((self.client.agent_get(a.name).get("agent_session") or {}).get("value")), 5.0, 0.5)
-        print(f"session: {sid or 'not reported yet (herdr integration hook fires at session start)'}")
-        print(f"next: supervisr sweep · supervisr watch {a.name}")
+        sid = wait_for(lambda: (self.client.agent_get(addr).get("agent_session") or {}).get("value"), 5.0, 0.5)
+        if expect_session and kind == "claude" and sid != expect_session:
+            print(f"WARNING: {name} runs session {sid or '(unknown)'}, expected {expect_session}")
+            return 1
+        print(f"session: {sid or 'not known yet (Codex opens its session file at the first prompt)'}")
+        print(f"next: supervisr sweep · supervisr watch {name}")
         return 0
 
-    def _await_ready(self, name: str, pane_id: str, timeout_s: float, *, trust_folder: bool) -> Optional[Dict[str, Any]]:
-        """Wait — via herdr — until the new agent can take input.
+    @staticmethod
+    def _menu_selection(text: str, want: str, other: str) -> Optional[Tuple[int, int]]:
+        """For a two-choice menu showing exactly `want` and `other`, the row of `want` and
+        the selected row; None if the screen does not show that menu with one selection."""
+        text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+        options = []
+        for line in text.splitlines():
+            match = re.fullmatch(r"\s*([❯>›])?\s*(?:[12][.)]\s*)?(" + re.escape(want) + "|" + re.escape(other)
+                                 + r")\s*", line, re.IGNORECASE)
+            if match:
+                options.append((match.group(2).lower(), bool(match.group(1))))
+        if len(options) != 2 or {label for label, _ in options} != {want.lower(), other.lower()}:
+            return None
+        selected = [i for i, (_, marked) in enumerate(options) if marked]
+        if len(selected) != 1:
+            return None
+        return next(i for i, (label, _) in enumerate(options) if label == want.lower()), selected[0]
 
-        The waiting is herdr's: `agent.wait` for a settled state, then herdr's
-        own `interactive_ready` flag. The only thing supervisr adds is answering
-        a startup trust dialog, which herdr detects (as `blocked`) but will not
-        answer on its own.
-        """
-        for _ in range(4):
-            try:
-                agent = self.client.agent_wait(pane_id, SETTLED, int(timeout_s * 1000))
-            except HerdrError as e:
-                if e.code == "timeout":
-                    print(f"{name}: not settled after {timeout_s:.0f}s; inspect with `supervisr screen {name}`")
-                    return None
-                raise
-            if agent.get("agent_status") == "blocked":
-                evidence = (self.blocked_evidence(agent, full=True) or "").lower()
-                is_trust = any(m in evidence for m in (
-                    "trust this folder", "quick safety check", "trust_prompt",  # claude
-                    "do you trust the contents", "trust the directory",         # codex
-                ))
-                if is_trust and trust_folder:
-                    print(f"{name}: accepting the folder/directory-trust dialog (--trust-folder)")
-                    self.client.agent_send_keys(pane_id, ["enter"])
-                    time.sleep(1.0)
-                    continue
-                if is_trust:
-                    print(f"{name}: BLOCKED on a folder/directory-trust dialog for this cwd.\n"
-                          f"  accept:  supervisr answer {name} enter     (or pass --trust-folder to dispatch)\n"
-                          f"  inspect: supervisr screen {name}")
-                    return None
-                print(f"{name}: BLOCKED at startup — {evidence or 'see supervisr screen ' + name}")
-                return None
-            # Settled and not a dialog. Wait for herdr to mark the pane
-            # interactive-ready before the first prompt (herdr's own signal;
-            # a just-cleared banner can be settled-but-not-yet-accepting).
-            ready = wait_for(lambda: self.client.agent_get(pane_id).get("interactive_ready"), 10.0, 0.4)
-            if not ready:
-                print(f"{name}: herdr has not marked the pane interactive-ready; "
-                      f"the first prompt may need a retry. Inspect `supervisr screen {name}`.")
-            return self.client.agent_get(pane_id)
-        print(f"{name}: still blocked after handling startup dialogs; inspect with `supervisr screen {name}`")
+    @classmethod
+    def _startup_dialog(cls, text: str) -> Optional[Tuple[str, str, str, bool]]:
+        """The known startup dialog on this screen, if any: (kind, want, other, needs --trust-folder)."""
+        for want, other, needs_trust in STARTUP_CHOICES:
+            if cls._menu_selection(text, want, other):
+                return ("choice", want, other, needs_trust)
+        if "Update available" in text and "Update now" in text and "Skip" in text:
+            return ("codex-update", "", "", False)
         return None
+
+    def _choose(self, pane_id: str, want: str, other: str) -> bool:
+        """Select `want` and press Enter — Enter only once the screen shows `want` selected,
+        so a dropped or late key can never confirm `other`. Agents ignore keys for a moment
+        after drawing a menu, so a key that did not move the selection is pressed again."""
+        def read() -> Optional[Tuple[int, int]]:
+            return self._menu_selection(self.client.agent_read(pane_id, 60).get("text", ""), want, other)
+
+        def on_want() -> Optional[Tuple[int, int]]:
+            sel = read()
+            return sel if sel and sel[0] == sel[1] else None
+
+        selection = wait_for(read, 5.0, 0.5)
+        for _ in range(3):
+            if selection is None:
+                return False
+            target, selected = selection
+            if target == selected:
+                self.client.keys(pane_id, ["enter"])
+                return True
+            self.client.keys(pane_id, ["down" if target > selected else "up"])
+            selection = wait_for(on_want, 3.0, 0.3) or read()
+        return False
+
+    def _await_ready(self, name: str, pane_id: str, timeout_s: float, *, trust_folder: bool) -> Optional[Dict[str, Any]]:
+        """Wait until the new agent can take input, answering the startup dialogs supervisr
+        knows (STARTUP_CHOICES, and Codex's update offer, which is always skipped). Claude
+        and Codex report some of these as blocked and some not at all, so the screen is read
+        whenever the agent is not working and not ready."""
+        deadline = time.time() + timeout_s
+        answered = 0
+        while time.time() < deadline:
+            agent = self.client.agent_get(pane_id)
+            status = agent.get("agent_status")
+            if status == "exited":
+                print(f"{name}: the program ended during startup; see `hc read {pane_id}`")
+                return None
+            if status in {"idle", "done"}:
+                return agent
+            if status == "working":
+                self.client.wait_stopped(pane_id, max(1, min(10, deadline - time.time())))
+                continue
+            dialog = self._startup_dialog(self.client.agent_read(pane_id, 60).get("text", ""))
+            if dialog is None:
+                if status in {"blocked", "error"}:
+                    print(f"{name}: {status.upper()} at startup — "
+                          f"{self.blocked_evidence(agent) or 'see supervisr screen ' + name}")
+                    return None
+                time.sleep(1.0)  # not reporting yet: still drawing its first screen
+                continue
+            if answered >= 6:
+                break
+            answered += 1
+            kind, want, other, needs_trust = dialog
+            if kind == "codex-update":
+                print(f"{name}: skipping Codex's update offer (starting an agent never installs anything)")
+                self.client.keys(pane_id, ["esc"])
+            elif needs_trust and not trust_folder:
+                print(f"{name}: BLOCKED on a folder-trust dialog for this folder.\n"
+                      f"  select the affirmative option before Enter, or pass --trust-folder.\n"
+                      f"  inspect: supervisr screen {name}")
+                return None
+            else:
+                print(f"{name}: answering \"{want}\"" + (" (--trust-folder)" if needs_trust else ""))
+                if not self._choose(pane_id, want, other):
+                    print(f"{name}: could not verify that \"{want}\" was selected; nothing confirmed. "
+                          f"Inspect with `supervisr screen {name}`")
+                    return None
+            time.sleep(1.0)
+        print(f"{name}: not ready after {timeout_s:.0f}s; inspect with `supervisr screen {name}`")
         return None
 
     def _make_worktree(self, branch: str, base: Optional[str], root: Optional[str]) -> str:
@@ -767,9 +894,9 @@ class Supervisr:
 
     def _stamp_owner(self, pane_id: str) -> None:
         try:
-            self.client.report_tokens(pane_id, METADATA_SOURCE, {OWNER_TOKEN: self.my_id()})
-        except HerdrError as e:
-            eprint(f"warn: could not stamp owner token: {e}")
+            self.client.label(pane_id, {OWNER_LABEL: self.my_id()})
+        except HcError as e:
+            eprint(f"warn: could not label the owner: {e}")
 
     def cmd_adopt(self) -> int:
         a = self.args
@@ -792,37 +919,118 @@ class Supervisr:
             self._stamp_owner(agent["pane_id"])
         return 0
 
+    def refuse_self(self, agent: Dict[str, Any], pane_id: Optional[str]) -> None:
+        """Refuse to end the terminal this command is running in.
+
+        Both forms defeat themselves. `--close` ends the terminal the supervisor lives
+        in, killing this process mid-command — so a `--forget` in the same call never
+        reaches its delete, and the supervisor is gone either way. Without `--close`
+        the ctrl+c lands on the command sending it.
+        """
+        if not pane_id or pane_id != self.ctx.pane_id or getattr(self.args, "yes_really", False):
+            return
+        why = ("ending it kills the process running this command, so a --forget in the same "
+               "call never reaches its delete"
+               if getattr(self.args, "close", False)
+               else "the ctrl+c would land on the command sending it")
+        raise SystemExit(f"error: {agent_label(agent)} is this terminal ({pane_id}) — refusing: {why}. "
+                         f"Pass --yes-really to do it anyway.")
+
+    def refuse_others(self, agent: Dict[str, Any]) -> None:
+        """Refuse to stop or forget a live agent this supervisor didn't start or adopt.
+
+        Names are unique only among live terminals, so a name you gave a worker that is
+        gone can now belong to another supervisor's worker, and every supervisor files
+        its state in the same place. `forget` would delete that supervisor's notes, which
+        nothing can rebuild, and `stop` would end its worker. `adopt` an agent to take
+        it over.
+        """
+        if is_mine(agent, self.ctx.pane_id) or getattr(self.args, "yes_really", False):
+            return
+        holder = agent.get("owner") or agent.get("parent")
+        whose = f"belongs to the supervisor in {holder}" if holder else "isn't one you started or adopted"
+        raise SystemExit(f"error: {agent_label(agent)} is a live agent that {whose}. "
+                         f"`supervisr adopt` it first to take it over, or pass --yes-really to do it anyway.")
+
+    def live_agent_by_sid(self, sid: str) -> Optional[Dict[str, Any]]:
+        """The live agent whose session is `sid`, if a terminal still runs it."""
+        try:
+            agents = self.client.agents()
+        except HcError:
+            return None
+        return next((a for a in agents if self.sid_of(a) == sid), None)
+
     def cmd_stop(self) -> int:
         a = self.args
         agent = self.agent(a.target)
         label = agent_label(agent)
         pane_id = agent.get("pane_id")
-        if a.close_pane:
-            self.client.pane_close(pane_id)
-            print(f"closed pane {pane_id} ({label}); cursor and notes kept — `supervisr forget {label}` to drop them")
-            return 0
-        self.client.agent_send_keys(pane_id, ["ctrl+c"])
-        time.sleep(0.4)
-        self.client.agent_send_keys(pane_id, ["ctrl+c"])
-        print(f"sent ctrl+c ×2 to {label}; verify with `supervisr status {label}` (use --close-pane to end the pane)")
+        self.refuse_self(agent, pane_id)
+        self.refuse_others(agent)
+        # Resolve the session id up front: once the terminal is gone, nothing maps
+        # `label` to the id its state is filed under.
+        sid = self.sid_of(agent)
+        if a.close:
+            self.client.kill(pane_id)
+            try:
+                self.client.remove(pane_id)
+            except HcError:
+                pass
+            print(f"ended and removed terminal {pane_id} ({label})")
+        else:
+            self.client.keys(pane_id, ["ctrl+c"])
+            time.sleep(0.4)
+            self.client.keys(pane_id, ["ctrl+c"])
+            print(f"sent ctrl+c ×2 to {label}; verify with `supervisr status {label}` "
+                  f"(use --close to end the terminal)")
+        if a.forget:
+            if not sid:
+                print(f"--forget: no session id for {label}; cursor and notes left in place")
+                return 1
+            removed = state.forget(sid)
+            print(f"forgot {sid}: removed {', '.join(removed) or 'nothing'}")
+        elif a.close:
+            if sid:
+                print(f"cursor and notes kept — `supervisr forget {sid}` to drop them, "
+                      f"or `supervisr resume {sid}` to bring the agent back")
+            else:
+                print("cursor and notes kept (no session id resolved, so nothing is filed under this agent)")
         return 0
 
     def cmd_forget(self) -> int:
         t = self.args.target
-        sid = None
         try:
             agent = self.client.agent_get(t)
-            try:
-                sid = self.source(agent).sid
-            except Exception:
-                sid = (agent.get("agent_session") or {}).get("value")
-        except HerdrError:
-            sid = t
-        if not sid:
-            raise SystemExit(f"cannot determine a session id for {t}")
+        except HcError:
+            # Not a live name or address: it may still be the session id of a live agent.
+            agent = self.live_agent_by_sid(t)
+        if agent is not None:
+            self.refuse_others(agent)
+        # A live agent resolves to its session id; otherwise the argument is taken
+        # to be a session id already, which is how state files are named.
+        sid = (self.sid_of(agent) if agent is not None else None) or t
         removed = state.forget(sid)
-        print(f"forgot {sid}: removed {', '.join(removed) or 'nothing'}")
-        return 0
+        if removed:
+            print(f"forgot {sid}: removed {', '.join(removed)}")
+            return 0
+        if agent is not None:
+            print(f"nothing to forget for {agent_label(agent)} (session {sid}): "
+                  f"no cursor, notes, or cache stored.")
+            return 0
+        print(f"nothing to forget: no agent named '{t}' in herdr-core, and no state filed under "
+              f"'{t}' in {state.STATE_ROOT}.")
+        candidates = state.sessions_named(t)
+        if candidates:
+            print(f"state is keyed by session id, not agent name. {len(candidates)} past "
+                  f"session{'' if len(candidates) == 1 else 's'} last went by '{t}':")
+            for rec in candidates[:5]:
+                print(f"  {rec['sid']}  kind={rec.get('kind', '?')} "
+                      f"terminal={rec.get('last_pane_id', '?')} seen={rec.get('updated_at', '?')}")
+            print(f"pass the id you mean: `supervisr forget {candidates[0]['sid']}`")
+        else:
+            print(f"state is keyed by session id, not agent name. No cached session ever went by "
+                  f"'{t}' either — check `ls {state.SESSIONS_DIR}`.")
+        return 1
 
     # -- commands: notes ---------------------------------------------------------------
 
@@ -844,32 +1052,44 @@ class Supervisr:
         ok = True
 
         def line(status: str, text: str) -> None:
+            nonlocal ok
+            ok = ok and status != "FAIL"
             print(f"  [{status}] {text}")
 
-        print("herdr")
+        print("herdr-core")
         try:
+            version = self.client.version()
             snap = self.client.snapshot()
-            line("ok", f"server reachable at {self.client.path} (herdr {snap.get('version')}, protocol {snap.get('protocol')})")
-        except Exception as e:
-            line("FAIL", f"herdr not reachable: {e}")
-            return 1
-        if self.ctx.inside_herdr():
-            line("ok", f"running inside herdr: workspace={self.ctx.workspace_id} pane={self.ctx.pane_id}")
-        else:
-            line("warn", "not inside a herdr pane: default scope needs --workspace/--all; dispatch needs --tab/--pane")
-
-        print("integrations (how herdr learns session ids)")
-        try:
-            out = subprocess.run(["herdr", "integration", "status"], capture_output=True, text=True, timeout=15).stdout
+            line("ok", f"reachable through hc ({version})")
         except Exception as e:  # noqa: BLE001
-            out = ""
-            line("warn", f"could not run `herdr integration status`: {e}")
-        for kind in SUPPORTED_KINDS:
-            m = re.search(rf"^{kind}:\s*(.+)$", out, re.M)
-            status = (m.group(1) if m else "?").strip()
-            good = status.startswith("current")
-            line("ok" if good else "warn", f"{kind}: {status}" + ("" if good else f"  → herdr integration install {kind}"))
-            ok = ok and good
+            line("FAIL", f"herdr-core not reachable through hc: {e}")
+            return 1
+        for text in where_mod.describe(self.ctx.where).splitlines():
+            line("ok" if self.ctx.where["system"] == "core" else "warn", text)
+        if self.ctx.inside():
+            line("ok", f"this is terminal {self.ctx.pane_id}; space={self.ctx.workspace_id or '-'}")
+        else:
+            line("warn", "not inside a herdr-core terminal: default scope needs --space or --all, "
+                         "and dispatched agents get no parent")
+        cfg = Path.home() / ".config" / "herdr-core" / "config.toml"
+        notes_off = cfg.exists() and re.search(r"(?m)^\s*notes\s*=\s*false\b", cfg.read_text())
+        line("ok" if notes_off else "warn",
+             "notes = false: herdr-core types nothing into an agent on its own" if notes_off else
+             f"notes are on in {cfg}: herdr-core types a note into a parent terminal when a child blocks or "
+             f"exits — set `notes = false` (see the toolbringer skill)")
+        found_hc = shutil.which("hc") or ""
+        line("ok" if Path(found_hc).resolve() == HC_WRAPPER.resolve() else "warn",
+             f"hc on PATH is this skill's wrapper ({found_hc})" if Path(found_hc).resolve() == HC_WRAPPER.resolve()
+             else f"hc on PATH is {found_hc or 'missing'}, not this skill's wrapper {HC_WRAPPER}: "
+                  f"`hc run claude` would not be refused (see the toolbringer skill)")
+        try:
+            out = self.client.exec_sh("for p in claude codex; do printf '%s ' \"$p\"; command -v \"$p\" || echo MISSING; done")
+            for row in out.strip().splitlines():
+                prog, _, where = row.partition(" ")
+                line("ok" if where and where != "MISSING" else "warn",
+                     f"{prog} in herdr-core's environment: {where or 'MISSING'}")
+        except HcError as e:
+            line("warn", f"could not check herdr-core's PATH: {e}")
 
         print("claude context window (statusline sidecar)")
         settings = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
@@ -899,8 +1119,20 @@ class Supervisr:
             line("warn", "sidecar not installed → `supervisr setup statusline` (Claude ctx% will show as ?)")
 
         print(f"state: {state.STATE_ROOT}")
-        print(f"agents in scope ({self.scope.describe()})")
-        agents = self.scope.select(snap)
+        summary = state.state_summary()
+        stale = state.prune(self.live_sids(snap), days=PRUNE_AFTER_DAYS, dry_run=True)
+        counts = ", ".join(f"{v} {k}" for k, v in sorted(summary.items()) if v)
+        line("info", f"{counts or 'empty'}")
+        if stale:
+            line("info", f"{sum(len(v) for v in stale.values())} files are prunable "
+                         f"(sessions not running in herdr-core, untouched for {PRUNE_AFTER_DAYS}+ days) — "
+                         f"`supervisr prune --dry-run` to see them; nothing is removed unless you say so")
+        try:
+            agents = self.scope.select(snap)
+            print(f"agents in scope ({self.scope.describe()})")
+        except ScopeError:
+            agents = []
+            print("agents in scope: none (no scope outside a herdr-core terminal; pass --space or --all)")
         if not agents:
             line("info", "none")
         for a in agents:
@@ -957,32 +1189,36 @@ class Supervisr:
 
 # -- argparse ----------------------------------------------------------------------
 
+def _parent_options(s: argparse.ArgumentParser) -> None:
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--parent", metavar="TERMINAL",
+                   help="make it this terminal's child and worker instead of the caller's")
+    g.add_argument("--no-parent", action="store_true",
+                   help="make it nobody's child or worker (for a supervisor)")
+
+
 def build_parser() -> argparse.ArgumentParser:
     # Shared flags are accepted before or after the subcommand. SUPPRESS keeps the
     # subparser copy from overwriting a value given at the top level.
     S = argparse.SUPPRESS
     common = argparse.ArgumentParser(add_help=False)
     g = common.add_argument_group("scope")
-    g.add_argument("--workspace", default=S, help="scope to a workspace id (default: $HERDR_WORKSPACE_ID)")
-    g.add_argument("--tab", default=S, help="scope to a tab id")
-    g.add_argument("--owned", action="store_true", default=S, help="only agents this supervisor dispatched/adopted")
-    g.add_argument("--all", action="store_true", default=S, help="every agent in the herdr session")
-    g.add_argument("--repo", action="store_true", default=S, help="workspaces sharing my workspace's git repo (herdr worktree provenance)")
-    g.add_argument("--include-self", action="store_true", default=S, help="do not exclude the calling pane")
-    g.add_argument("--session", default=S, help="herdr named session (default: the one this pane runs in)")
+    g.add_argument("--space", default=S, help="agents in this Herdr app space (default: the caller's)")
+    g.add_argument("--owned", action="store_true", default=S, help="only agents this supervisor started or adopted")
+    g.add_argument("--all", action="store_true", default=S, help="every agent herdr-core runs")
+    g.add_argument("--include-self", action="store_true", default=S, help="do not exclude the calling terminal")
     common.add_argument("--json", action="store_true", default=S, help="machine-readable output where supported")
-    common.add_argument("--verbose", action="store_true", default=S, help="print underlying herdr calls to stderr")
+    common.add_argument("--verbose", action="store_true", default=S, help="print the hc commands run, to stderr")
 
-    p = argparse.ArgumentParser(prog="supervisr", description="agent supervision on herdr", parents=[common])
+    p = argparse.ArgumentParser(prog="supervisr", description="agent supervision on herdr-core", parents=[common])
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def add(name: str, help_: str, **kw):
         return sub.add_parser(name, help=help_, parents=[common], **kw)
 
-    s = add("sweep", "one line per agent in scope; never moves cursors")
-    s.add_argument("--publish", action="store_true", help="also push $sv_unread/$sv_ctx/$sv_intent tokens to herdr's sidebar")
+    add("sweep", "one line per agent in scope; never moves cursors")
     s = add("status", "one line for one agent"); s.add_argument("target")
-    s = add("watch", "new transcript entries since the cursor; advances it")
+    s = add("watch", "new session-record entries since the cursor; advances it")
     s.add_argument("target"); s.add_argument("--count", type=int); s.add_argument("--reset", action="store_true")
     s.add_argument("--full", action="store_true"); s.add_argument("--force", action="store_true")
     s = add("detail", "bounded detail for one entry or child locator")
@@ -992,63 +1228,93 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--count", type=int, default=RECENT_COUNT_DEFAULT)
     s = add("screen", "bounded live screen read (for blocked dialogs; not routine observation)")
     s.add_argument("target"); s.add_argument("--lines", type=int, default=40)
-    s = add("explain", "why herdr classifies the agent as it does"); s.add_argument("target")
 
-    s = add("send", "prompt an agent via herdr; refuses blocked agents; verifies the prompt landed")
+    s = add("send", "send a message to an agent (paste + Enter); refuses blocked agents")
     s.add_argument("target"); s.add_argument("message", nargs="?"); s.add_argument("--file")
-    s.add_argument("--wait", action="store_true", help="use herdr's effect-gate + settle wait")
+    s.add_argument("--wait", action="store_true", help="then wait for the turn this message started to end")
     s.add_argument("--timeout", type=float, default=600.0, help="seconds for --wait")
     s = add("answer", "answer a blocked dialog: keys (enter, esc, y, n, 1..9, up, down, tab) or free text")
     s.add_argument("target"); s.add_argument("keys", nargs="+"); s.add_argument("--no-enter", action="store_true")
-    s.add_argument("--force", action="store_true", help="send even if herdr does not report blocked")
+    s.add_argument("--force", action="store_true", help="send even if the agent does not report blocked")
     s = add("interrupt", "send Escape (or --hard ctrl+c) to an agent"); s.add_argument("target"); s.add_argument("--hard", action="store_true")
 
-    s = add("wait", "block until an agent in scope reaches a status (default: idle, done, blocked)")
-    s.add_argument("targets", nargs="*"); s.add_argument("--until", action="append", choices=["idle", "done", "blocked", "working", "unknown"])
-    s.add_argument("--timeout", type=float, help="seconds (default: none)")
-    s = add("events", "stream one line per status transition in scope (for a background monitor)")
-    s.add_argument("targets", nargs="*"); s.add_argument("--until", action="append", choices=["idle", "done", "blocked", "working", "unknown"])
-    s.add_argument("--timeout", type=float)
+    s = add("wait", "return when an agent has stopped working (idle, done, blocked, error or exited — any of them)")
+    s.add_argument("targets", nargs="*"); s.add_argument("--timeout", type=float, help="seconds (default: none)")
+    s = add("events", "stream one line per status change in scope (for a background monitor)")
+    s.add_argument("targets", nargs="*"); s.add_argument("--timeout", type=float)
 
-    s = add("dispatch", "split/tab a pane, start an agent, stamp ownership, optionally send the first prompt")
+    add("name", "suggest an unused first name and advance the shared pointer (not a reservation)")
+    s = add("dispatch", "start an agent in a new herdr-core terminal with the launch defaults; optionally send the first prompt")
     s.add_argument("name"); s.add_argument("--kind", required=True, choices=list(SUPPORTED_KINDS))
     s.add_argument("--model", help=f"default per kind: {DEFAULT_MODEL}")
     s.add_argument("--effort", help=f"default {DEFAULT_EFFORT} · claude --effort · codex model_reasoning_effort · pi :<level> model suffix")
     s.add_argument("--cwd"); s.add_argument("--worktree", metavar="BRANCH", help="git worktree add (under <repo>/../wt/<repo>/ by default)")
     s.add_argument("--base", help="base ref for a new --worktree branch"); s.add_argument("--worktree-root")
-    s.add_argument("--split", choices=["right", "down"], help="split a pane instead of the default new tab"); s.add_argument("--split-from", metavar="PANE")
-    s.add_argument("--new-tab", dest="tab_label", nargs="?", const="", metavar="LABEL", help="label for the agent's tab (default: the agent name)")
-    s.add_argument("--pane", help="use an existing idle shell pane")
     s.add_argument("--prompt"); s.add_argument("--file"); s.add_argument("--wait", action="store_true")
-    s.add_argument("--trust-folder", action="store_true", help="accept Claude's folder-trust dialog for a new cwd")
-    s.add_argument("--timeout", type=float, default=600.0); s.add_argument("--start-timeout", type=float, default=45.0)
-    s.add_argument("--settle", type=float, default=1.0, help="seconds between agent-ready and first prompt")
-    s.add_argument("agent_args", nargs="*", help="extra native agent args after --")
-    s = add("adopt", "take over an existing agent: cursor at tail (or --count N unread) + owner token")
+    s.add_argument("--trust-folder", action="store_true", help="accept a folder-trust dialog for a new folder")
+    s.add_argument("--timeout", type=float, default=600.0); s.add_argument("--start-timeout", type=float, default=60.0)
+    s.set_defaults(agent_args=[])  # extra native agent flags go after --, split off in main()
+    _parent_options(s)
+    s = add("resume", "resume a saved Claude or Codex session in a new herdr-core terminal, with the launch defaults")
+    s.add_argument("session", help="the session id")
+    s.add_argument("--name", help="terminal name (default: the name it last had under supervisr)")
+    s.add_argument("--cwd", help="default: the folder the session ran in")
+    s.add_argument("--model", help="default: the model its last reply used")
+    s.add_argument("--effort", help="default: the effort its last reply used")
+    s.add_argument("--prompt"); s.add_argument("--file"); s.add_argument("--wait", action="store_true")
+    s.add_argument("--trust-folder", action="store_true", help="accept a folder-trust dialog")
+    s.add_argument("--timeout", type=float, default=600.0); s.add_argument("--start-timeout", type=float, default=60.0)
+    s.set_defaults(agent_args=[])  # extra native agent flags go after --, split off in main()
+    _parent_options(s)
+    s = add("adopt", "take over an existing agent: cursor at tail (or --count N unread) + owner label")
     s.add_argument("target"); s.add_argument("--count", type=int)
-    s = add("stop", "ctrl+c ×2, or --close-pane"); s.add_argument("target"); s.add_argument("--close-pane", action="store_true")
+    s = add("stop", "ctrl+c ×2, or --close to end and remove the terminal"); s.add_argument("target")
+    s.add_argument("--close", action="store_true")
+    s.add_argument("--forget", action="store_true",
+                   help="also drop this agent's cursor, notes, and cache (resolved before the terminal ends)")
+    s.add_argument("--yes-really", action="store_true",
+                   help="allow targeting the terminal this command runs in, which ends the session, "
+                        "or a live agent you didn't start or adopt")
     s = add("forget", "drop cursor, notes, and cache for an agent or session id"); s.add_argument("target")
+    s.add_argument("--yes-really", action="store_true",
+                   help="allow forgetting a live agent you didn't start or adopt")
+    s = add("prune", "drop state for sessions not running in herdr-core")
+    s.add_argument("--days", type=float, default=PRUNE_AFTER_DAYS,
+                   help=f"only state untouched this long (default {PRUNE_AFTER_DAYS})")
+    s.add_argument("--notes", action="store_true", help="include notes, which are otherwise always kept")
+    s.add_argument("--dry-run", action="store_true", help="list what would go, delete nothing")
 
     s = add("note", "append a tagged note for an agent"); s.add_argument("target"); s.add_argument("text"); s.add_argument("--tag", default="supervisor")
     s = add("notes", "print an agent's notes"); s.add_argument("target")
-    add("doctor", "check herdr, integrations, sidecar, and transcript resolution")
+    add("doctor", "check herdr-core, its settings, the hc wrapper, the sidecar, and session resolution")
     s = add("setup", "install helpers"); s.add_argument("what", choices=["statusline"]); s.add_argument("--uninstall", action="store_true"); s.add_argument("--force", action="store_true")
     return p
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
+    # Everything after `--` is passed to the agent itself (dispatch, resume), e.g.
+    # `supervisr resume <id> --name x -- --add-dir /home/user`. argparse cannot take a
+    # second positional list after the first, so it is split off here.
+    argv = list(sys.argv[1:] if argv is None else argv)
+    extra: List[str] = []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, extra = argv[:i], argv[i + 1:]
     args = parser.parse_args(argv)
-    # scope flags on the top-level parser shadow the subparser copies when given after the subcommand
+    if extra:
+        if args.cmd not in {"dispatch", "resume"}:
+            parser.error("flags after -- are passed to the agent, so only dispatch and resume take them")
+        args.agent_args = extra
     state.ensure_dirs()
     sv = Supervisr(args)
     handler = getattr(sv, f"cmd_{args.cmd}")
     try:
         return handler() or 0
-    except HerdrError as e:
-        eprint(f"herdr error: {e}")
+    except HcError as e:
+        eprint(f"herdr-core error: {e}")
         return 1
-    except ResolveError as e:
+    except (ResolveError, ScopeError) as e:
         eprint(f"error: {e}")
         return 1
     except KeyboardInterrupt:

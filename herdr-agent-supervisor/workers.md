@@ -1,7 +1,7 @@
 # Per-worker notes — index
 
-herdr and supervisr smooth over most cross-harness differences (status, send,
-wait, context% are uniform — you address a worker by its herdr name or pane id
+herdr-core and supervisr smooth over most cross-harness differences (status, send,
+wait, context% are uniform — you address a worker by its terminal name or address
 and never think about session files). The per-kind quirks that still bite —
 especially **context-window handling, which differs by model and changes when
 you compact** — live in one file per kind. Read the file for each kind you will
@@ -23,5 +23,4 @@ supervise, in full:
 regardless of kind — the adapter under the hood handles each format. What varies
 is only what the per-kind files above document.
 
-(OpenCode is not supported by the herdr supervisor — it has no local transcript
-file; supervise OpenCode with the tmux-agent-supervisor skill instead.)
+(OpenCode is not supported: it has no local transcript file for supervisr to read.)

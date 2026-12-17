@@ -1,20 +1,27 @@
 ---
 name: herdr-protocol-alpha
-description: "Run the default setup workflow inside herdr: confirm a repo and task, dispatch an idle triad (supervisor + idle worker + idle reviewer) into a herdr workspace with `supervisr`, read the supervision skills, then wait for explicit delegation before any implementation or review. The herdr-native counterpart to tmux-protocol-alpha. Use when the user asks for the default task-setup workflow and the agents run inside herdr."
+description: "Run the default setup workflow in herdr-core: confirm a repo and task, dispatch an idle triad (supervisor + idle worker + idle reviewer) with `supervisr`, read the supervision skills, then wait for explicit delegation before any implementation or review. Use when the user asks for the default task-setup workflow, or protocol alpha."
 ---
 
 # Herdr Protocol Alpha
 
 **Depends on:** herdr-agent-supervisor, herdr-agent-triad.
 
-Use this skill when the user asks for the herdr default setup workflow, or for "protocol alpha" while running inside herdr (`HERDR_ENV=1`). For the tmux/`superv` version, use `tmux-protocol-alpha`.
+Use this skill when the user asks for the default setup workflow, or for "protocol alpha". It runs in a herdr-core terminal; the tmux version is retired.
 
-Herdr Protocol Alpha is **setup-only**. It prepares the workspace and an idle triad, then stops and waits for explicit instructions before any implementation, planning, repo inspection, or review begins.
+Herdr Protocol Alpha is **setup-only**. It prepares the worktree and an idle triad, then stops and waits for explicit instructions before any implementation, planning, repo inspection, or review begins.
+
+Invoking this workflow includes the request to use the supervisor harness's
+continuation mechanism when supervision begins. Read `herdr-agent-supervisor`'s
+core and the required heartbeat file for your own harness during setup. When the
+user later says to begin or delegate, follow that heartbeat file's activation
+procedure; no separate request to enable continuation is needed. Setup itself
+remains idle.
 
 The mechanical setup is two `supervisr dispatch` calls (owned by the `herdr-agent-triad` skill). Your job is to give them the right inputs, then prepare yourself to supervise. Concretely:
 
 1. Confirm the **repo** and **task** (both required).
-2. **Dispatch the idle triad** into your workspace, with an isolated checkout per `supervisr dispatch --worktree` when the task wants one.
+2. **Dispatch the idle triad** as your child terminals, with an isolated checkout per `supervisr dispatch --worktree` when the task wants one.
 3. **Read the supervision skills in full** (your job — the tooling cannot do it for you).
 4. Confirm the ready state and **wait** for the user to delegate.
 
@@ -31,20 +38,22 @@ Do not dispatch until both are known:
 
 If either is missing or ambiguous, **stop and ask the user** (see [Stop conditions](#stop-conditions)).
 
-You must also be inside herdr, in the workspace that will hold the triad. If `HERDR_ENV` is not set, stop — this is the tmux case; use `tmux-protocol-alpha`.
+You must also be running in a herdr-core terminal (`HC_TERMINAL_ID` is set): the triad becomes your child terminals. If you are not, stop and tell the user.
 
 ---
 
 ## Step 2 — Dispatch the idle triad
 
-Dispatch a worker and a reviewer into your workspace, **idle** (idle setup prompts only, per `herdr-agent-triad`). When the task wants an isolated checkout, let `dispatch` create the worktree:
+Dispatch a worker and a reviewer, **idle** (idle setup prompts only, per `herdr-agent-triad`). When the task wants an isolated checkout, let `dispatch` create the worktree:
 
 ```bash
-supervisr dispatch worker   --kind pi     --worktree thopter/<task-slug> --prompt "<worker idle prompt>"
-supervisr dispatch reviewer --kind claude                                 --prompt "<reviewer idle prompt>"
+worker_name=$(supervisr name) || exit
+supervisr dispatch "$worker_name" --kind claude --worktree thopter/<task-slug> --prompt "<worker idle prompt>"
+reviewer_name=$(supervisr name) || exit
+supervisr dispatch "$reviewer_name" --kind codex                                  --prompt "<reviewer idle prompt>"
 ```
 
-`dispatch` creates/opens the worktree (`git worktree add` under `<repo>/../wt/<repo>/<slug>`), opens a tab for the agent, starts it with the deliberate defaults, waits for herdr to mark it interactive-ready (pass `--trust-folder` to accept the first-run trust dialog), sends the idle prompt, and reports the session id. The `herdr-agent-triad` skill is authoritative for the flags, defaults, naming rules, and the exact idle-prompt contents; follow it — you read it in full in Step 3.
+`dispatch` creates/opens the worktree (`git worktree add` under `<repo>/../wt/<repo>/<slug>`), starts the agent in its own terminal under yours with the deliberate defaults, waits until it can take input (pass `--trust-folder` to accept the first-run folder-trust dialog), sends the idle prompt, and reports the session id. The `herdr-agent-triad` skill is authoritative for the flags, defaults, naming rules, and the exact idle-prompt contents; follow it — you read it in full in Step 3.
 
 Slugify the task the same way throughout (lowercase, non-alphanumeric runs → `-`, trim). If you want a short branch name from a long prose task, choose the slug explicitly.
 
@@ -55,7 +64,7 @@ Slugify the task the same way throughout (lowercase, non-alphanumeric runs → `
 Dispatching sets the stage. It does **not** make you competent to supervise. Before any supervision action — `supervisr sweep`/`status`, delegation, nudges, notes, heartbeats — you must have read each of these, and every downstream file each one points to, **in full, end to end. NO SKIMMING.**
 
 ```text
-the herdr-agent-supervisor skill   (and, via its Required-reading block: the herdr skill, and herdr-agent-supervisor/core.md for the supervisor stance)
+the herdr-agent-supervisor skill   (including core.md, the heartbeat file for your supervisor harness, and worker-specific files)
 the herdr-agent-triad skill
 ```
 
@@ -67,7 +76,7 @@ You can do this reading while the idle triad sits waiting; the triad does nothin
 
 Before you inspect status, send the worker a task, send the reviewer a review request, nudge, or arm a heartbeat, you must honestly answer **yes** to all of:
 
-1. Did I invoke `herdr-agent-supervisor` via the Skill tool, and read every file its Required-reading block names (the `herdr` skill and `herdr-agent-supervisor/core.md`), end to end — and redone both since my last compaction, if any?
+1. Did I invoke `herdr-agent-supervisor` via the Skill tool, and read every file its Required-reading block names (core, the heartbeat file for my supervisor harness, and relevant worker files), end to end — and reloaded the required instructions since my last compaction, if any?
 2. Did I read `herdr-agent-triad/SKILL.md` end to end?
 
 If any answer is no — or "I read part of it," or "I'll come back to it" — **STOP** and read it in full. The tools ingest these in seconds; there is no efficiency argument for skipping, and the cost of skipping lands on the user.
@@ -76,7 +85,7 @@ If any answer is no — or "I read part of it," or "I'll come back to it" — **
 
 ## Step 4 — Confirm ready state and wait
 
-1. Confirm the setup — repo, worktree path(s), branch, workspace, agent names, and reported session ids (`supervisr sweep`).
+1. Confirm the setup — repo, worktree path(s), branch, space, agent names, and reported session ids (`supervisr sweep`).
 2. Relay that ready state to the user.
 3. **Wait** for explicit user instructions before delegating any work.
 
@@ -94,9 +103,9 @@ Stop and ask the user before proceeding if:
 
 - the repo is unknown, or cannot be found;
 - the task is unknown;
-- you are not inside herdr (`HERDR_ENV` unset) — this is the tmux case;
+- you are not running in a herdr-core terminal;
 - the canonical repo has unsafe state (unexpected uncommitted changes) and `--worktree` would branch from it;
-- a triad for this task already exists in the workspace and it is unclear whether to reuse or tear it down;
+- a triad for this task already exists in the space and it is unclear whether to reuse or tear it down;
 - the user appears to expect implementation or review but the task is still vague.
 
 The judgment calls — a vague task, an ambiguous reuse, a user who seems to expect work to start — are yours.
@@ -107,7 +116,7 @@ The judgment calls — a vague task, an ambiguous reuse, a user who seems to exp
 
 Actual work starts only after a separate explicit instruction to begin or delegate. When authorized, the supervisor sends concrete task instructions to the worker and concrete review requests to the reviewer. Delegation style — what a dispatch or review request contains and, more importantly, what it must leave to the agent — is owned by `herdr-agent-supervisor` (core.md: "State the condition, not the answer" and "Delegate the judgment, not just the lookup"); this skill adds nothing to it.
 
-Teardown is `supervisr stop <name> --close-pane` per agent, plus `git worktree remove` for any checkout `dispatch` created. herdr persistence means stepping away is just detaching herdr; the agents keep running and a restart resumes them — there is no pause/resume CLI. Teardown never closes the supervisor; the user does that.
+Teardown is `supervisr stop <name> --close` per agent, plus `git worktree remove` for any checkout `dispatch` created. Stepping away needs nothing: herdr-core keeps the agents running. Teardown never closes the supervisor; the user does that.
 
 ## Operating principle
 

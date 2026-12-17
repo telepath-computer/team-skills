@@ -183,7 +183,8 @@ def turn_state(entries: List[Dict[str, Any]]) -> str:
             if ptype in {"task_started", "user_message"}:
                 return "busy"
             if ptype == "agent_message":
-                return "idle"
+                # Progress commentary is emitted between tools during a turn.
+                return "busy" if payload.get("phase") == "commentary" else "idle"
             continue
         if etype == "response_item":
             if is_call_type(ptype) or is_output_type(ptype):
@@ -191,7 +192,8 @@ def turn_state(entries: List[Dict[str, Any]]) -> str:
             if ptype == "message":
                 role = payload.get("role")
                 if role == "assistant":
-                    return "idle"
+                    phase = payload.get("phase") or payload.get("channel")
+                    return "busy" if phase in {"commentary", "analysis"} else "idle"
                 if role == "user":
                     return "busy"
                 if role == "developer":

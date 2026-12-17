@@ -1,6 +1,6 @@
-# Worker — Pi (herdr)
+# Worker — Pi (herdr-core)
 
-Pi as a supervised herdr agent.
+Pi as a supervised herdr-core agent.
 
 ## 1. Launch and identity
 
@@ -17,13 +17,13 @@ Known pi models (default GPT-5.6 Sol):
 
 **Reasoning level on Fast models:** prefer `:medium` over `:xhigh` — a fast router model's value is speed, which `xhigh` defeats. So for a Fast worker pass `--model …glm-5p2-fast:medium` explicitly (the `xhigh` default is for the non-fast GPT/GLM models).
 
-**Session id / transcript.** herdr's pi integration reports the session **path** (install once: `herdr integration install pi`); sessions live at `~/.pi/agent/sessions/--<cwd-with-dashes>--/<ts>_<session-id>.jsonl`. Pi writes the JSONL on its **first assistant reply**, not at boot. Pi has no permission-bypass flag; its permission model is governed elsewhere.
+**Session id / transcript.** `supervisr dispatch` starts Pi with `--session-id <name>-<uuid>`, and supervisr reads that id from the process's command line; sessions live at `~/.pi/agent/sessions/--<cwd-with-dashes>--/<ts>_<session-id>.jsonl`. Pi writes the JSONL on its **first assistant reply**, not at boot. Pi has no permission-bypass flag; its permission model is governed elsewhere.
 
-**Startup banner.** A pi "Update Available" banner can swallow the first prompt's keystrokes; dispatch's interactive-ready gate and `supervisr send`'s brief `agent_not_ready` retry ride over it.
+**Startup banner.** A pi "Update Available" banner can swallow the first prompt's keystrokes; `supervisr send` retries while herdr-core reports that the startup output has not settled.
 
 ## 2. Send a message
 
-`supervisr send <name> "<message>"` via herdr `agent.prompt`; `--wait` uses the effect-gate + settle. When pi is mid-task, an incoming message may route to its **steering buffer** (which can split a paste on blank lines into separate steering events) — for long directives during active work, prefer an idle moment.
+`supervisr send <name> "<message>"` pastes the message and presses Enter (`hc send`); `--wait` waits for the turn that message started. When pi is mid-task, an incoming message may route to its **steering buffer** (which can split a paste on blank lines into separate steering events) — for long directives during active work, prefer an idle moment.
 
 ## 3. Read state
 
@@ -66,27 +66,19 @@ supervisr screen <name> --lines 30    # look for compaction text
 
 ## 6. Quirks
 
-- **Post-compaction phantom state** — after a compaction pi can read idle/busy with a still pane while everything you send stacks unsubmitted. Recovery: `supervisr interrupt <name>` (Escape) to flush the queue into the composer, then resend — **only after confirming no compaction is running** (above).
-- **Long server-side thinking pauses (gpt-5.5-class)** — a single reasoning step can take **20+ minutes** with a still pane, frozen ctx/cost, and no new JSONL entries. This is normal deep reasoning, not a stall — allow up to **~40 minutes** before treating it as hung, then `supervisr interrupt <name>` (Escape) to break the stuck generation and nudge a retry. To reduce opaque thinking, instruct pi workers to prefer several shorter tool calls over one massive reasoning burst — visible incremental progress is easier to supervise.
+- **Post-compaction phantom state** — after a compaction pi can read idle/busy with a still screen while everything you send stacks unsubmitted. Recovery: `supervisr interrupt <name>` (Escape) to flush the queue into the composer, then resend — **only after confirming no compaction is running** (above).
+- **Long server-side thinking pauses (gpt-5.5-class)** — a single reasoning step can take **20+ minutes** with a still screen, frozen ctx/cost, and no new JSONL entries. This is normal deep reasoning, not a stall — allow up to **~40 minutes** before treating it as hung, then `supervisr interrupt <name>` (Escape) to break the stuck generation and nudge a retry. To reduce opaque thinking, instruct pi workers to prefer several shorter tool calls over one massive reasoning burst — visible incremental progress is easier to supervise.
 - **`/name` doesn't fully persist alone** — to make a named session show in `/resume`, send at least one real message after naming.
 - **Branch switches** — rare in normal supervision; the adapter detects a cursor off the active branch and asks for `--reset`.
 
 ## 7. Done signals
 
-- Final `[assistant]` entry with no trailing tool call; `supervisr status` `turn=idle` and herdr `done`/`idle`; working tree clean (verify read-only).
+- Final `[assistant]` entry with no trailing tool call; `supervisr status` `turn=idle` and status `done`/`idle`; working tree clean (verify read-only).
 
 ## 8. Stepping away / resume
 
-herdr persists; a restart relaunches with `pi --session <id>` from the reported session. No pause/resume CLI. Resuming restores the model/level the session was launched with (pi persists `model_change`), so no `--model` at resume. End with `supervisr stop <name> --close-pane`.
+herdr-core keeps the terminal running while nobody is attached. End a worker with `supervisr stop <name> --close`. `supervisr resume` handles Claude and Codex only; bring a Pi session back by hand with `pi --session <id>` in its folder. Resuming restores the model/level the session was launched with (pi persists `model_change`), so no `--model` at resume.
 
-## 9. Kickoff additions (Pi)
+## 9. Kickoff facts (Pi)
 
-Append to the core kickoff:
-
-```
-9. You were launched with an explicit model (e.g. openai-codex/gpt-5.6-sol:xhigh), which sets your
-   reasoning level; use pi --thinking only to raise effort beyond the launch setting.
-10. The supervisor reads your active-branch JSONL (via supervisr) and can read your pane.
-11. When you complete a phase, summarize in a final assistant turn so the done signal is clear.
-12. Prefer several shorter tool calls over one long silent reasoning burst.
-```
+Do not append a fixed harness checklist. If it matters to the assignment, Pi was launched with an explicit model and reasoning level, and the supervisor reads its active-branch transcript through supervisr. Ask for a clear final report only when the assignment would otherwise lack a reliable done signal; let the worker choose its reasoning and tool-call structure.
