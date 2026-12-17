@@ -17,9 +17,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 
 def _root() -> Path:
@@ -127,6 +128,26 @@ def save_session_cache(sid: str, payload: Dict[str, Any]) -> None:
     _atomic_write(session_cache_path(sid), json.dumps(payload, indent=2))
 
 
+def sessions_named(name: str) -> List[Dict[str, Any]]:
+    """Cached session records whose agent was last seen under `name`, newest first.
+
+    State is keyed by session id, so a bare agent name normally resolves through
+    herdr. Once the agent is gone from herdr — its pane closed, the server
+    restarted without it — this cache is the only remaining way to get from a
+    name back to the session ids its state is filed under.
+    """
+    out: List[Dict[str, Any]] = []
+    for p in SESSIONS_DIR.glob("*.json"):
+        try:
+            rec = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(rec, dict) and rec.get("last_name") == name and rec.get("sid"):
+            out.append(rec)
+    out.sort(key=lambda r: r.get("updated_at") or "", reverse=True)
+    return out
+
+
 def forget(sid: str) -> Dict[str, bool]:
     removed = {}
     for name, p in (("cursor", cursor_path(sid)), ("notes", notes_path(sid)),
@@ -136,6 +157,67 @@ def forget(sid: str) -> Dict[str, bool]:
             p.unlink()
             removed[name] = True
     return removed
+
+
+# -- pruning -----------------------------------------------------------------
+#
+# A supervised agent that simply goes away — the usual ending, a ctrl-D out of
+# the TUI — leaves its cursor, session cache and context file behind, and the
+# statusline sidecar writes a context file for every Claude session on the host
+# whether supervised or not. So these directories grow, and `prune` is how they
+# shrink. It is a command the supervisor runs deliberately; nothing calls it on
+# its own, and no other code path deletes state except `forget`.
+
+PRUNABLE = (("cursor", CURSORS_DIR), ("session", SESSIONS_DIR), ("claude-ctx", CLAUDE_CTX_DIR))
+
+
+def prune(live_sids: Iterable[str], *, days: float, include_notes: bool = False,
+          dry_run: bool = False) -> Dict[str, List[str]]:
+    """Drop state for sessions herdr no longer knows about that have sat untouched.
+
+    `live_sids` is every session id herdr currently reports; anything filed under
+    one of them is kept whatever its age, so an idle-but-live agent is never
+    disturbed. Age is the file's own mtime, which every kind of state updates as
+    it is written.
+
+    Notes are excluded by default. Cursors, session caches and context files all
+    rebuild themselves from herdr and the transcript, so losing one costs a
+    re-read at worst; notes hold what a supervisor wrote by hand and nothing can
+    reconstruct them.
+
+    Returns the keys removed, grouped by kind. `dry_run` reports without deleting.
+    """
+    live = {safe_key(s) for s in live_sids if s}
+    cutoff = time.time() - days * 86400
+    targets = list(PRUNABLE) + ([("notes", NOTES_DIR)] if include_notes else [])
+    removed: Dict[str, List[str]] = {}
+    for kind, directory in targets:
+        for p in sorted(directory.glob("*")):
+            if not p.is_file() or p.stem in live:
+                continue
+            try:
+                if p.stat().st_mtime > cutoff:
+                    continue
+            except OSError:
+                continue
+            if not dry_run:
+                try:
+                    p.unlink()
+                except OSError:
+                    continue
+            removed.setdefault(kind, []).append(p.stem)
+    return removed
+
+
+def state_summary() -> Dict[str, int]:
+    """File count per state directory, for `doctor`."""
+    out = {}
+    for kind, directory in list(PRUNABLE) + [("notes", NOTES_DIR)]:
+        try:
+            out[kind] = sum(1 for p in directory.glob("*") if p.is_file())
+        except OSError:
+            out[kind] = 0
+    return out
 
 
 # -- claude statusline sidecar ----------------------------------------------

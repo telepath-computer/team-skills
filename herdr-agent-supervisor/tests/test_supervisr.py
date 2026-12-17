@@ -7,10 +7,14 @@ cursor-based incremental reads, truncation, and one round-trip per adapter
 against a synthetic transcript.
 """
 
+import argparse
+import contextlib
+import io
 import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -26,7 +30,8 @@ from supervisrlib.adapters import Source  # noqa: E402
 from supervisrlib.adapters import claude as claude_ad  # noqa: E402
 from supervisrlib.adapters import codex as codex_ad  # noqa: E402
 from supervisrlib.adapters import pi as pi_ad  # noqa: E402
-from supervisrlib.herdr import Context, Scope  # noqa: E402
+from supervisrlib.cli import Supervisr  # noqa: E402
+from supervisrlib.herdr import Context, HerdrError, Scope  # noqa: E402
 from supervisrlib.render import clip_overview, unique_prefixes  # noqa: E402
 
 
@@ -215,6 +220,224 @@ class PiCodexSmokeTests(unittest.TestCase):
         entries, cur = codex_ad.read_persisted(src, count=10, use_cursor=False)
         self.assertIn("last_raw_idx", cur)
         self.assertIn("go", "\n".join(e.render() for e in entries))
+
+
+class StubClient:
+    """Enough of the herdr client for stop/forget: one agent, recorded calls."""
+
+    def __init__(self, agents=None):
+        self.agents = agents or {}
+        self.closed = []
+        self.keys = []
+
+    def agent_get(self, target):
+        try:
+            return self.agents[target]
+        except KeyError:
+            raise HerdrError("agent_not_found", f"no agent {target}")
+
+    def pane_close(self, pane_id):
+        self.closed.append(pane_id)
+
+    def agent_send_keys(self, pane_id, keys):
+        self.keys.append((pane_id, keys))
+
+
+def supervisr_with(client, own_pane="w1:p1", **argv):
+    """A Supervisr bound to a stub client, skipping the herdr-connecting __init__."""
+    s = object.__new__(Supervisr)
+    s.args = argparse.Namespace(**argv)
+    s.client = client
+    s.ctx = Context()
+    s.ctx.pane_id, s.ctx.workspace_id, s.ctx.tab_id = own_pane, "w1", "w1:t1"
+    s.json = False
+    return s
+
+
+def seed_state(sid, name):
+    state.save_cursor(sid, {"last_ts": "t"})
+    state.append_note(sid, name, "a note", "tag")
+    state.save_session_cache(sid, {"sid": sid, "kind": "pi", "last_name": name,
+                                   "last_pane_id": "w1:pM", "cwd": "/x"})
+
+
+class ForgetTests(unittest.TestCase):
+    def test_sessions_named_returns_ids_newest_first(self):
+        state.save_session_cache("sid-old", {"sid": "sid-old", "last_name": "worker", "kind": "pi"})
+        state.save_session_cache("sid-new", {"sid": "sid-new", "last_name": "worker", "kind": "pi"})
+        state.save_session_cache("sid-other", {"sid": "sid-other", "last_name": "reviewer", "kind": "claude"})
+        # save_session_cache stamps updated_at itself, so "new" is written second.
+        found = [r["sid"] for r in state.sessions_named("worker")]
+        self.assertEqual(found[0], "sid-new")
+        self.assertEqual(set(found), {"sid-old", "sid-new"})
+        self.assertEqual([r["sid"] for r in state.sessions_named("reviewer")], ["sid-other"])
+        self.assertEqual(state.sessions_named("nobody"), [])
+
+    def test_stop_close_pane_forget_drops_state(self):
+        sid = "sid-stop-forget"
+        seed_state(sid, "worker")
+        client = StubClient({"worker": {"name": "worker", "pane_id": "w1:pM",
+                                        "agent_session": {"value": sid}}})
+        s = supervisr_with(client, target="worker", close_pane=True, forget=True)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(s.cmd_stop(), 0)
+        self.assertEqual(client.closed, ["w1:pM"])
+        self.assertIn("removed", out.getvalue())
+        self.assertFalse(state.cursor_path(sid).exists())
+        self.assertFalse(state.notes_path(sid).exists())
+        self.assertFalse(state.session_cache_path(sid).exists())
+
+    def test_stop_hint_names_the_session_id_not_the_agent_name(self):
+        # The name stops resolving the moment the pane closes, so the hint has to
+        # carry the session id or it suggests a command that cannot work.
+        sid = "sid-stop-hint"
+        seed_state(sid, "worker")
+        client = StubClient({"worker": {"name": "worker", "pane_id": "w1:pM",
+                                        "agent_session": {"value": sid}}})
+        s = supervisr_with(client, target="worker", close_pane=True, forget=False)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(s.cmd_stop(), 0)
+        text = out.getvalue()
+        self.assertIn(f"supervisr forget {sid}", text)
+        self.assertNotIn("supervisr forget worker", text)
+        self.assertTrue(state.cursor_path(sid).exists())
+
+    def test_forget_by_session_id_after_the_pane_is_gone(self):
+        sid = "sid-gone"
+        seed_state(sid, "worker")
+        s = supervisr_with(StubClient(), target=sid)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(s.cmd_forget(), 0)
+        self.assertIn("removed", out.getvalue())
+        self.assertFalse(state.cursor_path(sid).exists())
+
+    def test_forget_by_dead_name_reports_the_candidate_ids(self):
+        sid = "sid-dead-name"
+        seed_state(sid, "ghost")
+        s = supervisr_with(StubClient(), target="ghost")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(s.cmd_forget(), 1)
+        text = out.getvalue()
+        self.assertIn("no agent named 'ghost'", text)
+        self.assertIn("keyed by session id", text)
+        self.assertIn(sid, text)
+        # It reports; it does not guess and delete.
+        self.assertTrue(state.cursor_path(sid).exists())
+
+    def test_forget_unknown_everywhere_says_so(self):
+        s = supervisr_with(StubClient(), target="never-existed")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(s.cmd_forget(), 1)
+        text = out.getvalue()
+        self.assertIn("no agent named 'never-existed'", text)
+        self.assertIn("No cached session ever went by", text)
+
+
+class SelfTargetTests(unittest.TestCase):
+    def me(self, **argv):
+        # The stub agent occupies w1:p1, the same pane the supervisor runs in.
+        client = StubClient({"self": {"name": "self", "pane_id": "w1:p1",
+                                      "agent_session": {"value": "sid-self"}}})
+        return client, supervisr_with(client, own_pane="w1:p1", target="self", **argv)
+
+    def test_close_pane_on_own_pane_is_refused(self):
+        client, s = self.me(close_pane=True, forget=True, yes_really=False)
+        with self.assertRaises(SystemExit) as e:
+            s.cmd_stop()
+        self.assertIn("is this pane (w1:p1)", str(e.exception))
+        self.assertIn("--yes-really", str(e.exception))
+        self.assertEqual(client.closed, [], "the pane must not be closed")
+
+    def test_ctrl_c_on_own_pane_is_refused(self):
+        client, s = self.me(close_pane=False, forget=False, yes_really=False)
+        with self.assertRaises(SystemExit):
+            s.cmd_stop()
+        self.assertEqual(client.keys, [], "no keys may be sent to our own pane")
+
+    def test_yes_really_allows_it(self):
+        seed_state("sid-self", "self")
+        client, s = self.me(close_pane=True, forget=True, yes_really=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(s.cmd_stop(), 0)
+        self.assertEqual(client.closed, ["w1:p1"])
+        self.assertFalse(state.cursor_path("sid-self").exists())
+
+    def test_another_pane_is_unaffected(self):
+        client = StubClient({"worker": {"name": "worker", "pane_id": "w1:pM",
+                                        "agent_session": {"value": "sid-other-pane"}}})
+        s = supervisr_with(client, own_pane="w1:p1", target="worker",
+                           close_pane=True, forget=False, yes_really=False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(s.cmd_stop(), 0)
+        self.assertEqual(client.closed, ["w1:pM"])
+
+
+class PruneTests(unittest.TestCase):
+    def setUp(self):
+        for d in (state.CURSORS_DIR, state.SESSIONS_DIR, state.CLAUDE_CTX_DIR, state.NOTES_DIR):
+            for p in d.glob("prune-*"):
+                p.unlink()
+
+    def age(self, path, days):
+        old = time.time() - days * 86400
+        os.utime(path, (old, old))
+
+    def seed(self, sid, days_old):
+        state.save_cursor(sid, {"last_ts": "t"})
+        state.append_note(sid, sid, "note text", "tag")
+        state.save_session_cache(sid, {"sid": sid, "last_name": sid, "kind": "pi"})
+        (state.CLAUDE_CTX_DIR / f"{state.safe_key(sid)}.json").write_text("{}")
+        for p in (state.cursor_path(sid), state.notes_path(sid), state.session_cache_path(sid),
+                  state.CLAUDE_CTX_DIR / f"{state.safe_key(sid)}.json"):
+            self.age(p, days_old)
+
+    def test_old_and_absent_is_pruned_but_notes_survive(self):
+        self.seed("prune-old", days_old=40)
+        removed = state.prune([], days=30)
+        self.assertEqual(set(removed), {"cursor", "session", "claude-ctx"})
+        self.assertFalse(state.cursor_path("prune-old").exists())
+        self.assertTrue(state.notes_path("prune-old").exists(), "notes are never dropped by default")
+
+    def test_notes_go_only_when_asked(self):
+        self.seed("prune-notes", days_old=40)
+        state.prune([], days=30, include_notes=True)
+        self.assertFalse(state.notes_path("prune-notes").exists())
+
+    def test_recent_state_is_left_alone(self):
+        self.seed("prune-recent", days_old=2)
+        self.assertEqual(state.prune([], days=30), {})
+        self.assertTrue(state.cursor_path("prune-recent").exists())
+
+    def test_live_session_survives_any_age(self):
+        self.seed("prune-live", days_old=400)
+        self.assertEqual(state.prune(["prune-live"], days=30), {})
+        self.assertTrue(state.cursor_path("prune-live").exists())
+
+    def test_dry_run_reports_without_deleting(self):
+        self.seed("prune-dry", days_old=40)
+        removed = state.prune([], days=30, dry_run=True)
+        self.assertIn("cursor", removed)
+        self.assertTrue(state.cursor_path("prune-dry").exists())
+
+    def test_live_sids_resolves_a_pi_path_to_its_session_id(self):
+        # herdr reports Pi's session as a transcript path, but state is filed under
+        # the id inside that path. Comparing the raw path against state file names
+        # would leave a live Pi worker looking absent, and prunable.
+        sid = "prune-pi-worker-1234"
+        p = Path(_TMP) / "pi-live"
+        p.mkdir(exist_ok=True)
+        transcript = p / f"2026-09-01T02-43-02-662Z_{sid}.jsonl"
+        transcript.write_text("")
+        agent = {"name": "w", "pane_id": "w1:pZ", "agent": "pi",
+                 "agent_session": {"kind": "path", "value": str(transcript)}}
+        sv = supervisr_with(StubClient())
+        sids = sv.live_sids({"agents": [agent]})
+        self.assertIn(str(transcript), sids)
+        self.assertIn(sid, sids, "the resolved id must be present, not just the raw path")
+
+        self.seed(sid, days_old=400)
+        self.assertEqual(state.prune(sids, days=30), {})
+        self.assertTrue(state.cursor_path(sid).exists())
 
 
 if __name__ == "__main__":

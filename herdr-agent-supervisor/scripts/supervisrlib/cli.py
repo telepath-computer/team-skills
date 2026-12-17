@@ -42,6 +42,11 @@ DEFAULT_MODEL = {
 }
 DEFAULT_TAB_PLACEMENT = True   # each dispatched agent gets its own tab unless --split/--pane
 
+# Default age cutoff for `prune`, which only ever runs when a supervisor types it.
+# Generous because herdr can resume an old session by id, and because a second
+# herdr session's agents look absent from this one.
+PRUNE_AFTER_DAYS = 30
+
 
 def eprint(*a: Any) -> None:
     print(*a, file=sys.stderr)
@@ -74,6 +79,17 @@ class Supervisr:
 
     def source(self, agent: Dict[str, Any]) -> Source:
         return resolve(self.client, agent)
+
+    def sid_of(self, agent: Dict[str, Any]) -> Optional[str]:
+        """The agent's native session id, or None if it cannot be determined.
+
+        State on disk is keyed by this, never by the agent's name, so anything
+        that touches state must resolve it while the agent is still reachable.
+        """
+        try:
+            return self.source(agent).sid
+        except Exception:
+            return (agent.get("agent_session") or {}).get("value") or None
 
     def target_source(self, target: str) -> Tuple[Dict[str, Any], Source]:
         agent = self.agent(target)
@@ -186,6 +202,43 @@ class Supervisr:
         return " ".join(parts) + (" " + tail if tail else "")
 
     # -- commands: observe -------------------------------------------------------
+
+    def live_sids(self, snapshot: Dict[str, Any]) -> List[str]:
+        """Session ids of every agent herdr knows about, across all workspaces.
+
+        herdr reports the session as an id for Claude and Codex but as a transcript
+        path for Pi, and state is filed under the resolved id in both cases. So the
+        reported value is put through the same resolution state filing uses; the raw
+        value is kept too, for the kinds where it is already the id.
+        """
+        out = []
+        for a in snapshot.get("agents") or []:
+            raw = (a.get("agent_session") or {}).get("value")
+            if raw:
+                out.append(raw)
+            sid = self.sid_of(a)
+            if sid and sid != raw:
+                out.append(sid)
+        return out
+
+    def cmd_prune(self) -> int:
+        a = self.args
+        snapshot = self.client.snapshot()
+        removed = state.prune(self.live_sids(snapshot), days=a.days,
+                              include_notes=a.notes, dry_run=a.dry_run)
+        verb = "would remove" if a.dry_run else "removed"
+        if not removed:
+            print(f"nothing to prune: no state older than {a.days} days outside herdr's current agents")
+            return 0
+        for kind, keys in sorted(removed.items()):
+            print(f"{verb} {len(keys)} {kind}:")
+            for k in keys[:10]:
+                print(f"  {k}")
+            if len(keys) > 10:
+                print(f"  … and {len(keys) - 10} more")
+        if not a.notes:
+            print("notes were not touched (add --notes to include them)")
+        return 0
 
     def cmd_sweep(self) -> int:
         snapshot = self.client.snapshot()
@@ -792,37 +845,87 @@ class Supervisr:
             self._stamp_owner(agent["pane_id"])
         return 0
 
+    def refuse_self(self, agent: Dict[str, Any], pane_id: Optional[str]) -> None:
+        """Refuse to end the pane this command is running in.
+
+        Both forms defeat themselves. `--close-pane` destroys the terminal the
+        supervisor lives in, killing this process mid-command — so a `--forget` in
+        the same call never reaches its delete, and the supervisor is gone either
+        way. Without `--close-pane` the ctrl+c lands on the command sending it.
+        """
+        if not pane_id or pane_id != self.ctx.pane_id or getattr(self.args, "yes_really", False):
+            return
+        why = ("closing it kills the process running this command, so a --forget in the same "
+               "call never reaches its delete"
+               if getattr(self.args, "close_pane", False)
+               else "the ctrl+c would land on the command sending it")
+        raise SystemExit(f"error: {agent_label(agent)} is this pane ({pane_id}) — refusing: {why}. "
+                         f"Pass --yes-really to do it anyway.")
+
     def cmd_stop(self) -> int:
         a = self.args
         agent = self.agent(a.target)
         label = agent_label(agent)
         pane_id = agent.get("pane_id")
+        self.refuse_self(agent, pane_id)
+        # Resolve the session id up front. Closing the pane removes the agent from
+        # herdr, and with it the only route from `label` to the id its state is
+        # filed under — so a caller who wants that id must be handed it here.
+        sid = self.sid_of(agent)
         if a.close_pane:
             self.client.pane_close(pane_id)
-            print(f"closed pane {pane_id} ({label}); cursor and notes kept — `supervisr forget {label}` to drop them")
-            return 0
-        self.client.agent_send_keys(pane_id, ["ctrl+c"])
-        time.sleep(0.4)
-        self.client.agent_send_keys(pane_id, ["ctrl+c"])
-        print(f"sent ctrl+c ×2 to {label}; verify with `supervisr status {label}` (use --close-pane to end the pane)")
+            print(f"closed pane {pane_id} ({label})")
+        else:
+            self.client.agent_send_keys(pane_id, ["ctrl+c"])
+            time.sleep(0.4)
+            self.client.agent_send_keys(pane_id, ["ctrl+c"])
+            print(f"sent ctrl+c ×2 to {label}; verify with `supervisr status {label}` "
+                  f"(use --close-pane to end the pane)")
+        if a.forget:
+            if not sid:
+                print(f"--forget: no session id for {label}; cursor and notes left in place")
+                return 1
+            removed = state.forget(sid)
+            print(f"forgot {sid}: removed {', '.join(removed) or 'nothing'}")
+        elif a.close_pane:
+            if sid:
+                print(f"cursor and notes kept — `supervisr forget {sid}` to drop them, "
+                      f"or `supervisr stop --close-pane --forget` next time")
+            else:
+                print("cursor and notes kept (no session id resolved, so nothing is filed under this agent)")
         return 0
 
     def cmd_forget(self) -> int:
         t = self.args.target
-        sid = None
         try:
             agent = self.client.agent_get(t)
-            try:
-                sid = self.source(agent).sid
-            except Exception:
-                sid = (agent.get("agent_session") or {}).get("value")
         except HerdrError:
-            sid = t
-        if not sid:
-            raise SystemExit(f"cannot determine a session id for {t}")
+            agent = None
+        # A live agent resolves to its session id; otherwise the argument is taken
+        # to be a session id already, which is how state files are named.
+        sid = (self.sid_of(agent) if agent is not None else None) or t
         removed = state.forget(sid)
-        print(f"forgot {sid}: removed {', '.join(removed) or 'nothing'}")
-        return 0
+        if removed:
+            print(f"forgot {sid}: removed {', '.join(removed)}")
+            return 0
+        if agent is not None:
+            print(f"nothing to forget for {agent_label(agent)} (session {sid}): "
+                  f"no cursor, notes, or cache stored.")
+            return 0
+        print(f"nothing to forget: no agent named '{t}' in herdr, and no state filed under "
+              f"'{t}' in {state.STATE_ROOT}.")
+        candidates = state.sessions_named(t)
+        if candidates:
+            print(f"state is keyed by session id, not agent name. {len(candidates)} past "
+                  f"session{'' if len(candidates) == 1 else 's'} last went by '{t}':")
+            for rec in candidates[:5]:
+                print(f"  {rec['sid']}  kind={rec.get('kind', '?')} "
+                      f"pane={rec.get('last_pane_id', '?')} seen={rec.get('updated_at', '?')}")
+            print(f"pass the id you mean: `supervisr forget {candidates[0]['sid']}`")
+        else:
+            print(f"state is keyed by session id, not agent name. No cached session ever went by "
+                  f"'{t}' either — check `ls {state.SESSIONS_DIR}`.")
+        return 1
 
     # -- commands: notes ---------------------------------------------------------------
 
@@ -899,6 +1002,14 @@ class Supervisr:
             line("warn", "sidecar not installed → `supervisr setup statusline` (Claude ctx% will show as ?)")
 
         print(f"state: {state.STATE_ROOT}")
+        summary = state.state_summary()
+        stale = state.prune(self.live_sids(snap), days=PRUNE_AFTER_DAYS, dry_run=True)
+        counts = ", ".join(f"{v} {k}" for k, v in sorted(summary.items()) if v)
+        line("info", f"{counts or 'empty'}")
+        if stale:
+            line("info", f"{sum(len(v) for v in stale.values())} files are prunable "
+                         f"(sessions gone from herdr for {PRUNE_AFTER_DAYS}+ days) — "
+                         f"`supervisr prune --dry-run` to see them; nothing is removed unless you say so")
         print(f"agents in scope ({self.scope.describe()})")
         agents = self.scope.select(snap)
         if not agents:
@@ -1027,7 +1138,16 @@ def build_parser() -> argparse.ArgumentParser:
     s = add("adopt", "take over an existing agent: cursor at tail (or --count N unread) + owner token")
     s.add_argument("target"); s.add_argument("--count", type=int)
     s = add("stop", "ctrl+c ×2, or --close-pane"); s.add_argument("target"); s.add_argument("--close-pane", action="store_true")
+    s.add_argument("--forget", action="store_true",
+                   help="also drop this agent's cursor, notes, and cache (resolved before the pane closes)")
+    s.add_argument("--yes-really", action="store_true",
+                   help="allow targeting the pane this command runs in, which ends the session")
     s = add("forget", "drop cursor, notes, and cache for an agent or session id"); s.add_argument("target")
+    s = add("prune", "drop state for sessions herdr no longer knows about")
+    s.add_argument("--days", type=float, default=PRUNE_AFTER_DAYS,
+                   help=f"only state untouched this long (default {PRUNE_AFTER_DAYS})")
+    s.add_argument("--notes", action="store_true", help="include notes, which are otherwise always kept")
+    s.add_argument("--dry-run", action="store_true", help="list what would go, delete nothing")
 
     s = add("note", "append a tagged note for an agent"); s.add_argument("target"); s.add_argument("text"); s.add_argument("--tag", default="supervisor")
     s = add("notes", "print an agent's notes"); s.add_argument("target")

@@ -463,10 +463,17 @@ reattaching — or a herdr server restart — resumes them (herdr relaunches eac
 agent with its native `--resume` from the reported session id). The observation
 cursor is keyed by that session id, so it survives the restart untouched.
 
-To actually end a worker, `supervisr stop <name> --close-pane` (its cursor and
-notes are kept; `supervisr forget <name>` drops them). A worker whose session is
-worth keeping but whose pane you want gone can simply be closed — herdr can
-resume the session later from its id.
+To actually end a worker, `supervisr stop <name> --close-pane` — its cursor and
+notes are kept. Add `--forget` to drop them at the same time. Do it in that one
+step: state files are named by session id, and closing the pane removes the
+agent from herdr, so afterwards the name no longer resolves to anything and
+`forget <name>` has nothing to look up. If you do end up with orphaned state,
+`forget` accepts a bare session id, and passing the old name prints the ids that
+last went by it. Orphaned state from workers that ended without teardown builds
+up until someone clears it with `supervisr prune`; that is the developer's call,
+not yours — report what `doctor` says about it rather than running it. A worker
+whose session is worth keeping but whose pane you want gone can simply be closed
+— herdr can resume the session later from its id.
 
 **Cwd matters at resume time.** Agents inherit cwd from the resuming process, and the session metadata remembers the cwd it was created in. Resume to the stored cwd. For pi/claude workers that cwd is the stable worktrees' parent folder, so resuming there remains correct even after the task worktree has rotated or been deleted — the agent's worktree comes from its briefs, not its cwd. Only codex workers (launched inside the worktree by exception) may need `--cwd` after worktree deletion; passing `--cwd` also re-resolves and rewrites the stored transcript path by session id, or refuses if it can't.
 

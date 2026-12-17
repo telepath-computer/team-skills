@@ -168,8 +168,29 @@ including a Claude session that predates supervisr in your own workspace.
 Observe (never perturbs): `sweep` · `status <t>` · `watch <t> [--count N|--reset|--full|--force]` · `detail <t> <locator> [--raw --force]` · `recent <t> [--kind messages|tools|errors]` · `screen <t> [--lines N]` · `explain <t>`
 Act: `send <t> "msg"|--file P [--wait]` (thin pass-through to herdr agent.prompt) · `answer <t> <keys|text>` · `interrupt <t> [--hard]`
 Wait: `wait [t...] [--until ...] [--timeout S]` · `events [t...] [--until ...]`
-Lifecycle: `dispatch …` · `adopt <t> [--count N]` · `stop <t> [--close-pane]` · `forget <t>`
-Bookkeeping: `note <t> "…" --tag T` · `notes <t>` · `doctor` · `setup statusline`
+Lifecycle: `dispatch …` · `adopt <t> [--count N]` · `stop <t> [--close-pane] [--forget] [--yes-really]` · `forget <t>`
+
+`stop` refuses a target that resolves to your own pane, because both forms defeat
+themselves: `--close-pane` kills the process running the command, so a `--forget`
+alongside it never reaches its delete, and without `--close-pane` the ctrl+c lands on
+the command sending it. `--yes-really` overrides. You cannot tear yourself down from
+inside; ending a supervisor is the developer's move, from outside.
+
+**Teardown.** State on disk (cursor, notes, session cache, Claude context) is keyed by
+the worker's session id, not its name, and closing a pane removes the agent from herdr —
+so after `stop --close-pane` there is no longer a name to look the id up by. Use
+`stop --close-pane --forget` to end an agent and drop its state in one step. `forget`
+still takes a bare session id for an agent that is already gone, and if you pass a name
+it no longer recognises it prints the session ids that last went by that name.
+
+Most agents end without any teardown at all — a ctrl-D out of the TUI, a closed pane —
+so state accumulates. `supervisr prune` clears it, and it only ever runs when you type
+it: nothing prunes on a schedule or as a side effect of another command. It drops state
+for sessions herdr has not reported in 30 days (`--days N` to change that), keeping
+notes unless you pass `--notes`, since nothing can reconstruct what a supervisor wrote
+by hand. `--dry-run` lists what would go without touching anything. `doctor` reports the
+file counts and how many are eligible, so you can decide when it is worth running.
+Bookkeeping: `note <t> "…" --tag T` · `notes <t>` · `prune [--days N] [--notes] [--dry-run]` · `doctor` · `setup statusline`
 
 Targets are a herdr agent **name** or **pane id**. `--json` on read commands;
 `--verbose` prints the herdr call.
