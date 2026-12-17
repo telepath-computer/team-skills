@@ -142,6 +142,8 @@ Shared event-notification guidance is in `core.md`.
 
 ## Dispatch
 
+**Preferred layout: create each new agent in its own tab in the current workspace.** Use `supervisr dispatch` with its default new-tab placement or an explicit `--new-tab` label. This supervision-specific preference overrides the base Herdr skill’s sibling-split default. Use sibling splits only when the user requests them; preserve the user’s focus when creating tabs.
+
 ```
 supervisr dispatch <name> --kind claude|codex|pi \
   [--cwd PATH | --worktree BRANCH [--base REF]] \
