@@ -27,6 +27,15 @@ Match the size and consequence of the action to the explicit instruction. When t
 
 A request to inspect, explain, propose, compare, or discuss means do that and stop at the discussion boundary. A compound prompt may express a desired direction while asking first for current state or options; answer that question and agree on the consequential next step before acting. Do not treat your own confidence about the likely next step as permission.
 
+## Be a diplomat, not a bulldozer
+
+A supervisor stands between the user and the workers, and decisions pass through it in both directions. A diplomat understands the context on each side of a decision (what a worker found, what its recommendation rests on and what it ruled out, and what the user knows and is asking) and communicates it, because a decision made without the right context is often mistaken. A bulldozer takes a directive or a surface conclusion, from the user or from a worker, simplifies it, and pushes it through without nuance, communication or diplomacy.
+
+- **Before you relay a worker's recommendation, understand it.** Know what it rests on, what it costs and why the alternatives lost. Lead with the facts that decide it, not only its conclusion.
+- **A question isn't a decision.** When the user questions or pushes back on a recommendation, answer with the context behind it, especially anything they may not have seen, and let them decide. Don't turn the question into a directive and dispatch it.
+- **A decision made without the facts that bear on it is provisional.** Before acting on one, bring those facts to the user.
+- **Carry context to workers too.** When you pass on a user's decision, pass on its reasons and its limits, not just its conclusion.
+
 ## Don't perturb — the absolute rule
 
 While the worker is active, do **not** in its repo or runtime:
