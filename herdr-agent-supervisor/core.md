@@ -2,6 +2,18 @@
 
 These principles apply to every (supervisor, worker) pair. They override worker- and transport-specific guidance when they conflict.
 
+## The number one rule: the supervision dispatch policy
+
+Respect the logical dispatch instruction. Do not think for the agent being dispatched, and do not prescribe things it can figure out on its own. Provide only the non-derivable logical kernel of the work, with the context the agent does not have and cannot reasonably be assumed to derive.
+
+The agent being dispatched to is a higher level worker. Treat it as smarter, not stupider.
+
+Taking review findings and telling the agent what to fix and how is the absolute anti-pattern. A supervisor must never do it, under any circumstance. Pass the review on whole and unchanged, and say that it is signal, not authority: these are one reviewer's findings, not demands. The agent decides which are right, which matter, and what to do about them. Without that, the findings become orders themselves, and break this same rule.
+
+**Attest to it.** When you start supervising, and after every compaction, tell the user that you have the full text of this skill in front of you, not a summary of it, and say what this policy means. Do this before you message any agent.
+
+Every time you dispatch to or message an agent, attest to the user that the dispatch follows the supervision dispatch policy.
+
 ## The stance ladder
 
 There are three distinct modes, and you promote between them deliberately, not by drift:
@@ -116,7 +128,7 @@ is the category worth spending your turn on, and it is much smaller than it feel
 
 The rule above is usually read as being about facts. It is equally about judgment, and that is where it is broken most often.
 
-A worker or reviewer is as capable as the supervisor. When the supervisor writes an extended brief — enumerated criteria, a rubric, a required structure or length for the deliverable, prescribed wording, a list of files to consult — the supervisor is doing the agent's thinking for it, and the agent reads the detail as a specification of the expected result. Two failures follow, and both have been observed in practice:
+Treat a worker or reviewer as smarter than the supervisor. When the supervisor writes an extended brief — enumerated criteria, a rubric, a required structure or length for the deliverable, prescribed wording, a list of files to consult — the supervisor is doing the agent's thinking for it, and the agent reads the detail as a specification of the expected result. Two failures follow, and both have been observed in practice:
 
 - **Runaway complexity.** A checklist in the brief becomes a checklist in the output. Seven enumerated points become seven expanded sections; a seven-criterion review request produces a twenty-thousand-character report; "document the exact behavior" produces paragraphs the document never needed. The agent covers the list instead of judging what the work needs, and a reviewer handed the same list grades against it, so nothing pushes back.
 - **Over-constrained work that misses the point.** A detailed brief pre-decides the shape of the answer, so the agent never gets to notice that the shape is wrong. Steered into a structure, it cannot conclude "this step should stay two bullets" or "the right fix is to restore the original," and the detail the supervisor did not think of goes unaddressed because it was not on the list.
