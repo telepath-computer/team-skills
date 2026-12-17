@@ -13,6 +13,8 @@ def agent_in_command(tokens):
     while i < len(tokens) and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[i])):
         i += 1
     while i < len(tokens) and os.path.basename(tokens[i]) in PREFIXES:
+        if os.path.basename(tokens[i]) == "command" and i + 1 < len(tokens) and tokens[i + 1] in {"-v", "-V"}:
+            return None  # `command -v codex` looks codex up; it does not start it
         i += 1
         while i < len(tokens) and (tokens[i].startswith("-") or "=" in tokens[i] or tokens[i].isdigit()):
             i += 1
