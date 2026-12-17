@@ -97,8 +97,9 @@ A filter over `herdr agent list`, computed fresh each call. No registration.
 One herdr **workspace = one task** (the equivalent of a tmux session): your
 supervisor pane plus its workers, all in one sidebar. Multiple worktrees for one
 task are just panes with different cwds in that workspace. Agent **names are
-unique across the whole herdr session**, so name workers by task (`auth-impl`,
-`auth-review`) — a bare `reviewer` collides across tasks.
+unique across the whole herdr session**. Use `supervisr name` to obtain lowercase
+first names for new agents; the triad skill owns the naming procedure. Roles
+belong in assignments and task labels belong on workspaces and worktrees.
 
 ## The loop
 
@@ -166,6 +167,22 @@ effort `xhigh` everywhere; permissions bypassed (`--dangerously-skip-permissions
 `supervisr adopt <name>` takes over an agent someone else started (cursor at the
 current tail, or `--count N` to leave N unread; plus the ownership token) —
 including a Claude session that predates supervisr in your own workspace.
+
+## Name selection
+
+`supervisr name` returns the next available first name and advances a shared
+pointer under the supervisr state root, wrapping around the pool. It checks all
+agents in the selected Herdr session, including idle agents and other workspaces;
+observation-scope filters do not narrow that check. Use the same `--session` for
+selection and dispatch when targeting a named Herdr session. `--json` returns
+`{"name": "alice"}`.
+
+The pointer is locked across concurrent requests and is shared by commands using
+the same state root. A suggestion is not a reservation: unused suggestions become
+eligible on the next rotation. Herdr still enforces uniqueness at launch. If all
+names are occupied, the command fails without advancing the pointer. The
+`name-pointer` and `name-pointer.lock` files are allocation state, independent of
+worker transcripts and pruning.
 
 ## Command reference
 

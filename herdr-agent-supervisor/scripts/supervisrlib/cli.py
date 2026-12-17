@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import state
+from .names import next_name
 from .adapters import SUPPORTED_KINDS, Source, adapter_for
 from .herdr import (METADATA_SOURCE, OWNER_TOKEN, Client, Context, HerdrError, Scope, agent_label, wait_for)
 from .render import (MAX_RENDERED_CHARS, RECENT_COUNT_DEFAULT, clip_overview, fmt_tokens, overview_page,
@@ -650,10 +651,18 @@ class Supervisr:
             return ["--model", model, "--session-id", f"{a.name}-{uuid.uuid4()}"] + extra
         raise SystemExit(f"unsupported kind: {kind}")
 
+    def cmd_name(self) -> int:
+        # Deliberately ignore workspace/owned filters: names span the whole server.
+        name = next_name(lambda: (a.get("name") for a in self.client.agents()))
+        print(json.dumps({"name": name}) if self.json else name)
+        return 0
+
     def cmd_dispatch(self) -> int:
         a = self.args
         if not NAME_RE.match(a.name):
             raise SystemExit("name must match ^[a-z][a-z0-9_-]{0,31}$ and be unique across the herdr session")
+        if any(agent.get("name") == a.name for agent in self.client.agents()):
+            raise SystemExit(f"name '{a.name}' is already in use; request another with supervisr name")
         kind = a.kind
         if kind not in SUPPORTED_KINDS:
             raise SystemExit(f"--kind must be one of {', '.join(SUPPORTED_KINDS)}")
@@ -1121,6 +1130,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("targets", nargs="*"); s.add_argument("--until", action="append", choices=["idle", "done", "blocked", "working", "unknown"])
     s.add_argument("--timeout", type=float)
 
+    add("name", "suggest an unused first name and advance the shared pointer (not a reservation)")
     s = add("dispatch", "split/tab a pane, start an agent, stamp ownership, optionally send the first prompt")
     s.add_argument("name"); s.add_argument("--kind", required=True, choices=list(SUPPORTED_KINDS))
     s.add_argument("--model", help=f"default per kind: {DEFAULT_MODEL}")

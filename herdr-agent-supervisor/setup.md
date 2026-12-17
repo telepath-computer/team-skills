@@ -147,6 +147,10 @@ claude-ctx/<session-id>.json   sidecar's per-session context-window record
 statusline-sidecar.json        the previous statusLine command (so uninstall restores it)
 ```
 
-All keyed by the worker's **native session id**, never by pane id or herdr name —
+These worker records are keyed by the worker's **native session id**, never by pane id or herdr name —
 so a moved pane, a renamed agent, or a herdr restart that resumes the agent keeps
 the same cursor. Nothing is ever written inside a supervised repo.
+
+Name selection also keeps `name-pointer` and `name-pointer.lock` in the state
+root. This shared rotating pointer is independent of worker records and is not
+pruned when agents disappear. It reserves no names.
