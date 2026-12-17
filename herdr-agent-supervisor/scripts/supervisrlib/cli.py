@@ -679,8 +679,15 @@ class Supervisr:
         labels = {KIND_LABEL: kind}
         if owner:
             labels[OWNER_LABEL] = owner
+        # The Herdr app shows a terminal only if it has a space label or a parent that
+        # is shown. A child appears under its parent; anything else needs a space.
         if a.space:
             labels[SPACE_LABEL] = a.space
+        elif parent is None and self.ctx.workspace_id:
+            labels[SPACE_LABEL] = self.ctx.workspace_id
+        elif parent is None:
+            print(f"warning: '{name}' has no parent and no space, so the Herdr app will not show it; "
+                  f"pass --space <id> (a new id makes a new space)")
         print(f"starting {kind} as '{name}' in {cwd}: {shlex.join(argv)}")
         try:
             t = self.client.run(argv, cwd=cwd, name=name, labels=labels, parent=parent)
