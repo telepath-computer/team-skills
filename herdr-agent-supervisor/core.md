@@ -50,7 +50,7 @@ If you must intervene, promote to *intervene* mode explicitly: state what you'll
 - Manage your own continuation using the heartbeat file for your supervisor harness, selected in `SKILL.md`.
 - Read the worker's live screen with `supervisr screen` (liveness/anomaly only, not routine observation)
 - Write to your own state directory `~/.local/state/supervisr/`
-- Spawn research agents *with* `isolation: "worktree"` for any code investigation
+- Start research agents for code investigation in their own isolated worktree, by the mechanism your harness's heartbeat file allows (a Claude Code supervisor dispatches them as separate herdr workers, never as in-harness subagents)
 
 ## Supervisor heartbeat, worker nudges, and two kinds of completion
 
@@ -201,7 +201,7 @@ Ask for the validation result without prescribing what the worker should do afte
 
 ### Rung 2: spawn a subagent for independent verification
 
-When you don't want to interrupt the worker, or you want an *independent* verification that doesn't go through the worker, spawn a subagent in your own supervisor environment. The exact mechanism depends on which agent kind you are: Claude Code has the `Agent` tool with `isolation: "worktree"` (its own checkout from `HEAD`, auto-cleaned if unchanged) — use it for any command-running verification; Pi has no isolation flag, so its "subagent" is a fresh short-lived worker launched in its own worktree cwd (dispatch it, read its result, tear it down). Whatever the mechanism, the isolation classes below decide how much protection it needs.
+When you don't want to interrupt the worker, or you want an *independent* verification that doesn't go through the worker, spawn a subagent in your own supervisor environment. The exact mechanism depends on which agent kind you are: a Claude Code supervisor does not use its in-harness `Agent` tool for this (see `heartbeats/claude.md`); like Pi, it dispatches a fresh short-lived worker in its own herdr pane and worktree; Pi has no isolation flag, so its "subagent" is a fresh short-lived worker launched in its own worktree cwd (dispatch it, read its result, tear it down). Whatever the mechanism, the isolation classes below decide how much protection it needs.
 
 How much protection the subagent needs depends on **what it will do**, not just on which rung you're at. Classify the work first, then pick the mechanism.
 
@@ -211,7 +211,7 @@ How much protection the subagent needs depends on **what it will do**, not just 
 - "Walk the git log on branch X and summarize commits touching `auth/`."
 - "Find any callers of `legacyHandler` in the supervised repo."
 
-Class A subagents do not strictly require isolation — they wouldn't write anything anyway. Isolation is still a useful safety net (an agent told "read-only" can decide to "fix a typo" or "run the build to be sure"), but it's not load-bearing. If your environment makes isolation cheap (Claude's `isolation: "worktree"` flag), use it as default. If isolation is expensive in your environment (e.g., manual `git worktree add`), you can skip it for genuinely small read-only tasks — but be explicit in the subagent's prompt that it must not run any commands that mutate state.
+Class A subagents do not strictly require isolation — they wouldn't write anything anyway. Isolation is still a useful safety net (an agent told "read-only" can decide to "fix a typo" or "run the build to be sure"), but it's not load-bearing. If your environment makes isolation cheap (`supervisr dispatch --worktree`), use it as default. If isolation is expensive in your environment (e.g., manual `git worktree add`), you can skip it for genuinely small read-only tasks — but be explicit in the subagent's prompt that it must not run any commands that mutate state.
 
 **Class B — verification that runs commands.** The subagent will run tests, builds, type-checks, lint, scripts, anything that touches the filesystem, processes, or network. **Isolation is required.** Without it the subagent can clobber the worker's uncommitted changes and break the worker's environment.
 

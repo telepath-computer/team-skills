@@ -4,6 +4,32 @@ Required reading for supervisors running in Claude Code, alongside [core.md](../
 Core owns supervision policy, lifecycle decisions, and reporting. This file owns
 the Claude Code scheduling mechanism and cadence.
 
+## Work runs in separate processes, never in your own subagents
+
+A Claude Code supervisor must not launch work in a subagent inside its own
+Claude Code process, through the `Agent` tool, a fork, a workflow or any similar
+in-harness mechanism, unless the user specifically tells it to for that piece of
+work. Every agent it starts, whether a worker, a reviewer, a researcher or a
+verifier, runs as a separate process in its own herdr pane, launched with
+`supervisr dispatch` and supervised as this skill directs.
+
+The reason: even in bypass-permissions mode, agents still occasionally run
+into permission prompts. An agent that isn't a separate process, watched by an
+independent supervisor who can see the prompt and act on it, waits at that
+prompt until a person happens to notice. An in-harness subagent is that kind of
+agent. Its prompt appears in the supervisor's own pane and stops the supervisor
+too. `supervisr sweep` doesn't report it as blocked, and `supervisr` can't
+observe, nudge or stop it.
+
+This makes long-running autonomous work impossible, such as a multi-phase plan
+or a build expected to progress overnight. One prompt can set a project back by
+a full night. In one observed case, an overnight build subagent waited at a
+single prompt for seven and a half hours before anyone saw it.
+
+Where `core.md` mentions spawning a subagent, such as Rung 2 of the verification
+ladder, a Claude Code supervisor does that by dispatching a short-lived worker in
+its own herdr pane and worktree, reading its result, and stopping it.
+
 ## Start and maintain the heartbeat
 
 Claude Code provides the scheduling tools natively.
