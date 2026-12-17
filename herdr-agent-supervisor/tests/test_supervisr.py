@@ -195,6 +195,66 @@ class ClaudeAdapterTests(unittest.TestCase):
         self.assertEqual(source, "statusline")
 
 
+class PlacementTests(unittest.TestCase):
+    """dispatch and resume refuse to start an agent the Herdr app would not show."""
+
+    def app(self, terminals, me="t1", space="s1", **argv):
+        from unittest import mock
+        args = dict(no_parent=False, parent=None, space=None)
+        args.update(argv)
+        s = object.__new__(Supervisr)
+        s.args = argparse.Namespace(**args)
+        s.ctx = Context()
+        s.ctx.pane_id, s.ctx.workspace_id = me, space
+        s.client = mock.Mock()
+        def get(addr):
+            if addr not in terminals:
+                raise HcError("agent_not_found", f"no terminal {addr}")
+            return terminals[addr]
+        s.client.terminal.side_effect = get
+        return s
+
+    def test_child_of_a_shown_caller(self):
+        s = self.app({"t1": {"address": "t1", "labels": {"herdr.space": "s1"}}})
+        parent, labels = s._placement("claude", "w")
+        self.assertEqual(parent, "t1")
+        self.assertNotIn("herdr.space", labels)
+        self.assertEqual(labels["supervisr.owner"], "t1")
+
+    def test_no_parent_goes_into_my_space(self):
+        s = self.app({}, no_parent=True)
+        parent, labels = s._placement("claude", "w")
+        self.assertIsNone(parent)
+        self.assertEqual(labels["herdr.space"], "s1")
+
+    def test_no_parent_and_no_space_is_refused(self):
+        s = self.app({}, me=None, space=None, no_parent=True)
+        with self.assertRaises(SystemExit) as e:
+            s._placement("claude", "w")
+        self.assertIn("would not show it", str(e.exception))
+
+    def test_outside_a_terminal_without_space_is_refused(self):
+        s = self.app({}, me=None, space=None)
+        with self.assertRaises(SystemExit):
+            s._placement("claude", "w")
+
+    def test_parent_that_is_not_shown_is_refused(self):
+        s = self.app({"t5": {"address": "t5", "labels": {}, "parent": None}}, parent="t5")
+        with self.assertRaises(SystemExit) as e:
+            s._placement("claude", "w")
+        self.assertIn("not shown in the Herdr app", str(e.exception))
+
+    def test_parent_shown_through_its_own_parent(self):
+        s = self.app({"t5": {"address": "t5", "labels": {}, "parent": "t1"},
+                      "t1": {"address": "t1", "labels": {"where": "lotus / 1"}}}, parent="t5")
+        self.assertEqual(s._placement("claude", "w")[0], "t5")
+
+    def test_explicit_space_always_places_it(self):
+        s = self.app({"t5": {"address": "t5", "labels": {}}}, parent="t5")
+        s.args.space = "s9"  # the --space option, not the caller's own space
+        self.assertEqual(s._placement("claude", "w")[1]["herdr.space"], "s9")
+
+
 class IdleCompactionTests(unittest.TestCase):
     SUMMARY = {"type": "user", "isCompactSummary": True, "message": {"role": "user", "content": "summary"}}
 

@@ -657,16 +657,26 @@ class Supervisr:
         prompt = a.prompt or (Path(a.file).read_text(encoding="utf-8") if a.file else None)
         return self._start(kind, argv, name, cwd, prompt=prompt, expect_session=sid)
 
-    def _start(self, kind: str, argv: List[str], name: str, cwd: str, *, prompt: Optional[str],
-               expect_session: Optional[str] = None) -> int:
-        """Start an agent in a new herdr-core terminal and wait until it can take input.
+    def _shown_in_app(self, address: str, depth: int = 0) -> bool:
+        """Whether the Herdr app shows this terminal: it has a space label, or the app's
+        own placement label, or a parent that is shown."""
+        try:
+            t = self.client.terminal(address)
+        except HcError:
+            return False
+        labels = t.get("labels") or {}
+        if labels.get(SPACE_LABEL) or labels.get("where"):
+            return True
+        return bool(t.get("parent")) and depth < 8 and self._shown_in_app(t["parent"], depth + 1)
 
-        It becomes this terminal's child, so the app shows it under this one, but it
-        keeps running if this one ends; herdr-core types nothing about it into this
-        terminal. It is labelled with its owner, so `--owned` scope and `adopt` work."""
+    def _placement(self, kind: str, name: str) -> Tuple[Optional[str], Dict[str, str]]:
+        """Parent and labels for a new agent, refusing any placement the Herdr app would
+        not show: a terminal with no space label is shown only under a parent that is.
+
+        Normally the agent is the caller's child. --parent T makes it T's child and T's
+        worker (moving a supervisor's workers); --no-parent makes it nobody's (starting a
+        supervisor), shown as a tab in the caller's space or the --space given."""
         a = self.args
-        # Normally a child of the caller. --parent T makes it T's child and T's worker
-        # (moving a supervisor's workers); --no-parent makes it nobody's (a supervisor).
         if getattr(a, "no_parent", False):
             parent, owner = None, None
         elif getattr(a, "parent", None):
@@ -675,19 +685,33 @@ class Supervisr:
             except HcError as e:
                 raise SystemExit(f"--parent {a.parent}: {e.message}")
         else:
-            parent, owner = self.ctx.pane_id, self.my_id()
+            parent, owner = self.ctx.pane_id, (self.ctx.pane_id or None)
         labels = {KIND_LABEL: kind}
         if owner:
             labels[OWNER_LABEL] = owner
-        # The Herdr app shows a terminal only if it has a space label or a parent that
-        # is shown. A child appears under its parent; anything else needs a space.
         if a.space:
             labels[SPACE_LABEL] = a.space
-        elif parent is None and self.ctx.workspace_id:
-            labels[SPACE_LABEL] = self.ctx.workspace_id
         elif parent is None:
-            print(f"warning: '{name}' has no parent and no space, so the Herdr app will not show it; "
-                  f"pass --space <id> (a new id makes a new space)")
+            if not self.ctx.workspace_id:
+                raise SystemExit(f"refusing to start '{name}': with no parent and no space the Herdr app "
+                                 f"would not show it. Pass --space <id> (an id the app has not seen, "
+                                 f"`sp` plus 32 hex digits, makes a new space).")
+            labels[SPACE_LABEL] = self.ctx.workspace_id
+        elif not self._shown_in_app(parent):
+            raise SystemExit(f"refusing to start '{name}': its parent {parent} is not shown in the Herdr app, "
+                             f"so it would not be either. Pass --space <id>, or give {parent} a space first "
+                             f"(`hc label {parent} herdr.space=<id>`).")
+        return parent, labels
+
+    def _start(self, kind: str, argv: List[str], name: str, cwd: str, *, prompt: Optional[str],
+               expect_session: Optional[str] = None) -> int:
+        """Start an agent in a new herdr-core terminal and wait until it can take input.
+
+        It becomes this terminal's child, so the app shows it under this one, but it
+        keeps running if this one ends; herdr-core types nothing about it into this
+        terminal. It is labelled with its owner, so `--owned` scope and `adopt` work."""
+        a = self.args
+        parent, labels = self._placement(kind, name)
         print(f"starting {kind} as '{name}' in {cwd}: {shlex.join(argv)}")
         try:
             t = self.client.run(argv, cwd=cwd, name=name, labels=labels, parent=parent)

@@ -151,8 +151,8 @@ running if you end, and herdr-core types nothing about it into your terminal.
 nobody's (for starting a supervisor), and puts it in your Herdr app space as a
 tab of its own. `--space ID` puts it in that space instead; an id the app has
 not seen (`sp` plus 32 hex digits) makes a new space. The app shows a terminal
-only if it has a space or a parent the app shows, so a terminal started with
-neither would be invisible; supervisr warns when that would happen.
+only if it has a space or a parent the app shows, so supervisr refuses to start
+an agent the app would not show, and says how to place it.
 
 **Launch defaults are deliberate choices, shown in `--help` and overridable:**
 model `claude-opus-5-5` / `gpt-6.2-astra` (codex) / `openai-codex/gpt-5.6-sol`
