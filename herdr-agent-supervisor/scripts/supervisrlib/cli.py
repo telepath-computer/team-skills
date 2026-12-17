@@ -30,6 +30,20 @@ from .resolve import ResolveError, resolve
 SKILL_ROOT = Path(__file__).resolve().parent.parent.parent
 SIDE_CAR = SKILL_ROOT / "scripts" / "claude-statusline-sidecar.py"
 SETTLED = ["idle", "done", "blocked"]
+# "stopped" is herdr's "idle" and "done" together: the agent has finished its turn.
+# They are offered only as one value, so a wait can't catch one and miss the other.
+UNTIL_CHOICES = ["stopped", "blocked", "working", "unknown"]
+
+
+def expand_until(values: Optional[List[str]]) -> Optional[List[str]]:
+    if not values:
+        return None
+    out: List[str] = []
+    for v in values:
+        for s in (["idle", "done"] if v == "stopped" else [v]):
+            if s not in out:
+                out.append(s)
+    return out
 KEY_NAMES = {"enter", "esc", "escape", "tab", "space", "up", "down", "left", "right", "backspace",
              "ctrl+c", "ctrl+d", "ctrl+u", "shift+tab", "y", "n"} | {str(d) for d in range(10)}
 NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -522,7 +536,7 @@ class Supervisr:
 
     def cmd_wait(self) -> int:
         a = self.args
-        until = a.until or SETTLED
+        until = expand_until(a.until) or SETTLED
         timeout_ms = int(a.timeout * 1000) if a.timeout else None
         if len(a.targets) == 1:
             agent = self.agent(a.targets[0])
@@ -552,7 +566,7 @@ class Supervisr:
         a = self.args
         agents = [self.agent(t) for t in a.targets] if a.targets else self._scope_agents()
         print(f"READY scope={self.scope.describe()} agents={','.join(agent_label(x) for x in agents) or '-'}", flush=True)
-        return self._stream(agents, a.until or None, a.timeout, one_shot=False, rescope=not a.targets)
+        return self._stream(agents, expand_until(a.until), a.timeout, one_shot=False, rescope=not a.targets)
 
     def _stream(self, agents: List[Dict[str, Any]], until: Optional[List[str]], timeout_s: Optional[float],
                 *, one_shot: bool, rescope: bool = False) -> int:
@@ -1163,11 +1177,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--force", action="store_true", help="send even if herdr does not report blocked")
     s = add("interrupt", "send Escape (or --hard ctrl+c) to an agent"); s.add_argument("target"); s.add_argument("--hard", action="store_true")
 
-    s = add("wait", "block until an agent in scope reaches a status (default: idle, done, blocked)")
-    s.add_argument("targets", nargs="*"); s.add_argument("--until", action="append", choices=["idle", "done", "blocked", "working", "unknown"])
+    s = add("wait", "block until an agent in scope reaches a status (default: stopped or blocked; stopped = herdr idle or done)")
+    s.add_argument("targets", nargs="*"); s.add_argument("--until", action="append", choices=UNTIL_CHOICES)
     s.add_argument("--timeout", type=float, help="seconds (default: none)")
     s = add("events", "stream one line per status transition in scope (for a background monitor)")
-    s.add_argument("targets", nargs="*"); s.add_argument("--until", action="append", choices=["idle", "done", "blocked", "working", "unknown"])
+    s.add_argument("targets", nargs="*"); s.add_argument("--until", action="append", choices=UNTIL_CHOICES)
     s.add_argument("--timeout", type=float)
 
     add("name", "suggest an unused first name and advance the shared pointer (not a reservation)")

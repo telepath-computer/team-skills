@@ -188,7 +188,7 @@ worker transcripts and pruning.
 
 Observe (never perturbs): `sweep` · `status <t>` · `watch <t> [--count N|--reset|--full|--force]` · `detail <t> <locator> [--raw --force]` · `recent <t> [--kind messages|tools|errors]` · `screen <t> [--lines N]` · `explain <t>`
 Act: `send <t> "msg"|--file P [--wait]` (thin pass-through to herdr agent.prompt) · `answer <t> <keys|text>` · `interrupt <t> [--hard]`
-Wait: `wait [t...] [--until ...] [--timeout S]` · `events [t...] [--until ...]`
+Wait: `wait [t...] [--until stopped|blocked|working|unknown] [--timeout S]` (default: stopped or blocked; `stopped` is herdr's idle and done together, so a wait for a finished agent never misses one of them) · `events [t...] [--until ...]`
 Lifecycle: `dispatch …` · `adopt <t> [--count N]` · `stop <t> [--close-pane] [--forget] [--yes-really]` · `forget <t>`
 
 `stop` refuses a target that resolves to your own pane, because both forms defeat
