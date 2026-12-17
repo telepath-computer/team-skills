@@ -1,82 +1,30 @@
 ---
 name: pr-writing
-description: Write or revise pull request descriptions for squash-merge review, focusing on the final net change against the merge base rather than branch history.
+description: >-
+  Write or revise pull request descriptions for squash-merge review, explaining the final net change
+  against the merge base with the actual target branch rather than development history.
 ---
 
-Write the PR for a squash-merge review. Describe the final net change against
-the merge base (`main`) only.
+# PR writing
 
-A pull request description should explain the system change, not just enumerate
-file changes. It must give a reviewer enough context to understand the
-architecture, runtime behavior, key technologies, and integration boundaries
-without already knowing the branch history. Name the primary mechanisms and
-tools involved, explain how data flows through the feature, and describe what
-existing behavior changed. A reviewer should be able to answer "what is this?",
-"how does it work?", "what are the important moving parts?", and "why was it
-built this way?" from the PR itself.
+Write for a capable reviewer who sees the final squash diff and the PR's base branch. Describe the complete net change against the merge base with that actual target. For stacked PRs, the target is the predecessor branch: explain only this PR's own diff.
 
-Assume the reviewer sees only the final squashed delta and has no
-knowledge of the development timeline. Focus on what exists in the final
-code/spec/test changes, grouped by shipped behavior, architecture, validation,
-and important decisions. Do not frame the PR around the latest incremental
-changes or the sequence of development work.
+Explain the system change, not merely the changed files or "implements feature X." Scale detail to the change, giving enough context to understand what it is, how it works, its important moving parts, and why significant decisions make sense. Cover relevant architecture, runtime behavior, primary mechanisms and tools, technologies or dependencies, data flow, module design, and integration boundaries. Include cross-file invariants or relationships the diff does not make obvious. When relevant, discuss how policies and conflicts between the branch and its target were reconciled.
 
-Or in short: write PRs for a capable reviewer who has not lived inside the
-branch.
+Organize around the final behavior, architecture, validation, and important decisions. Neither the latest incremental edits nor the sequence of branch work describes the full result the reviewer must assess.
 
-## Apply cold-reader policy
+Draft and ready PRs serve the same reader: someone assessing the change without the working conversation. Keep routine coordination in task records or conversation: approvals, review assignments, workflow transitions and pending process steps do not belong in the description. Leave out session details and agent names; when identifying an agent matters, say "an agent".
 
-A PR reviewer is a cold reader. They see the squash diff against `main` and
-the current state of `main`. They do not see your intermediate commits, the
-design conversation that produced the change, abandoned implementations,
-renames you reverted, or alternatives you considered along the way.
+## Write for the visible diff
 
-Apply the cold-reader policy (`cold-reader/SKILL.md`) when writing the PR.
-The policy and its self-audit grep apply directly. In the PR context, the
-practical rules are:
+Apply [cold-reader](../cold-reader/SKILL.md) and [plain-English](../plain-english-full/SKILL.md), including the cold-reader self-audit search before publishing.
 
-- **Comparisons against `main` are valid.** "Removed flag `--foo`" works when
-  `--foo` exists in `main` — the reviewer sees both sides in the diff.
-- **Comparisons against unshipped alternatives are not.** "Library X is used
-  instead of library W" is invalid if W never landed in the branch or in
-  `main`. The reviewer has nothing to compare against.
-- **Forward-looking rationale is fine.** "Library X is used because it gives
-  us Y" describes the chosen design without pulling in the closet.
+Comparisons with the base are useful when both sides appear in the review: "removed flag `--foo`" works if the flag exists in the base and its deletion is visible. Intermediate commits, reverted renames, design conversations, and abandoned implementations are unavailable to the squash reviewer. Do not describe replacing code absent from the squashed diff or compare with an unshipped alternative.
 
-Run the cold-reader self-audit grep before publishing.
+Explain rationale positively: "Library X provides Y." Include it when a reviewer would plausibly wonder about the choice. Rationale that depends on discussing an alternative absent from the final diff belongs in design records or the relevant incremental commit, not the PR body.
 
-## Anti-patterns specific to PR writing
+State what was actually validated and any material limits, explaining what the evidence establishes about the changed behavior. Include detail when it helps the reader assess confidence or investigate a relevant uncertainty, and retain any check record a spec explicitly requires. Never imply an unperformed check passed.
 
-- a list of changed files masquerading as an explanation for what changed
-- cursory descriptions of "implements new feature X" that do not actually
-  enumerate what was modified or added to the system architecture, the
-  design of affected modules, new tooling/dependencies, why things were done
-  this way, etc.
-- history-oriented PR narration / archaeological branch-work summaries
-- focusing on the most recent incremental changes instead of the full final
-  delta against `main`
-- describing replacements of code that is not present in the squashed diff
-  (covered by cold-reader policy — the reviewer cannot see what was replaced
-  if the replacement isn't in the diff)
+## Publish exact text
 
-## Useful inclusions
-
-- **Why** a design decision was made, framed forward-looking. Include only when
-  the reviewer will plausibly wonder.
-- Cross-file architectural notes the diff alone would not make obvious — how
-  data flows, what invariants hold across modules, where the integration
-  boundaries are.
-
-If a design rationale only makes sense by contrasting against an alternative
-that lived during development but is not in the final diff, the rationale
-belongs in commit messages or design docs, not the PR body.
-
-## Writing correctly to GitHub APIs
-
-When updating long-form PR text, treat the PR body as publication content, not
-shell content and not patch content. Draft it in a plain temporary markdown
-file exactly as you want reviewers to read it, with no diff markers, no patch
-prefixes, and no shell interpolation. Then send that file to GitHub through a
-file-based API path, and verify the stored PR body afterward. Never compose PR
-prose inline inside shell commands, and never reuse patch-formatted text as PR
-content.
+Treat the body as publication content. Draft long-form PR text in a plain temporary Markdown file exactly as reviewers should read it, with actual newlines and no diff markers, patch prefixes, or shell interpolation. Send that file through a file-based GitHub API path, then verify the stored body. Never compose PR prose inline in shell commands or reuse patch-formatted text as the body.
