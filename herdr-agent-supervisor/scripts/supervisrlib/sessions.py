@@ -64,12 +64,14 @@ def _codex(path: Path) -> Dict[str, Any]:
         except json.JSONDecodeError:
             meta = {}
     model = effort = None
+    cwd = meta.get("cwd")
     for e in _tail(path):
         if e.get("type") == "turn_context":
             pl = e.get("payload") or {}
             model = pl.get("model") or model
             effort = pl.get("effort") or pl.get("reasoning_effort") or effort
-    return {"kind": "codex", "path": path, "cwd": meta.get("cwd"), "model": model, "effort": effort,
+            cwd = pl.get("cwd") or cwd  # a session resumed elsewhere works in its latest turn's folder
+    return {"kind": "codex", "path": path, "cwd": cwd, "model": model, "effort": effort,
             "subagent": not codex_rollout_is_main(str(path))}
 
 
