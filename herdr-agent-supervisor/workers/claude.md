@@ -4,7 +4,7 @@ Claude Code as a supervised herdr agent. Read this before supervising a Claude w
 
 ## 1. Launch and identity
 
-Launch with `supervisr dispatch <name> --kind claude` (see herdr-agent-supervisor / herdr-agent-triad). Default launch flags: `--dangerously-skip-permissions --model claude-fable-5 --effort xhigh` (override with `--model`/`--effort`). Claude's TUI does not take a seeded positional prompt; `dispatch` waits for herdr to mark the pane interactive-ready and then sends the first prompt.
+Launch with `supervisr dispatch <name> --kind claude` (see herdr-agent-supervisor / herdr-agent-triad). Default launch flags: `--dangerously-skip-permissions --model claude-opus-5-5 --effort xhigh` (override with `--model`/`--effort`). Claude's TUI does not take a seeded positional prompt; `dispatch` waits for herdr to mark the pane interactive-ready and then sends the first prompt.
 
 **Session id / transcript.** herdr's Claude integration reports the session id on `SessionStart` (install once: `herdr integration install claude`). `supervisr` resolves the transcript at `~/.claude/projects/<cwd-key>/<session-id>.jsonl`. If the session id is missing (e.g. a Claude that started before the integration was installed), supervisr falls back to `~/.claude/sessions/<pid>.json` via the pane's foreground pid — so a pre-existing Claude in your workspace can still be `supervisr adopt`ed and observed. Claude does not write the JSONL until its first turn completes.
 

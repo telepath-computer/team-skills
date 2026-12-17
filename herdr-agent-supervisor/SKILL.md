@@ -156,7 +156,7 @@ with `--trust-folder`), optionally send the first prompt and wait for the reply.
 can hold several checkouts in one workspace.
 
 **Launch defaults are deliberate choices, shown in `--help` and overridable:**
-model `claude-fable-5` / `gpt-5.6-sol` (codex) / `openai-codex/gpt-5.6-sol` (pi);
+model `claude-opus-5-5` / `gpt-6-astra` (codex) / `openai-codex/gpt-5.6-sol` (pi);
 effort `xhigh` everywhere; permissions bypassed (`--dangerously-skip-permissions`
 / `--yolo`); placement is a new tab per agent. Override per dispatch with `--model`,
 `--effort`, and `--new-tab <label>` / `--split right|down` / `--pane <id>`.

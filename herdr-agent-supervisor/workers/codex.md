@@ -4,7 +4,7 @@ OpenAI Codex CLI as a supervised herdr agent.
 
 ## 1. Launch and identity
 
-Launch with `supervisr dispatch <name> --kind codex`. Default flags: `--yolo -m gpt-5.6-sol -c model_reasoning_effort=xhigh` (`--yolo` = `--dangerously-bypass-approvals-and-sandbox`; override model with `--model`, effort with `--effort`). Codex accepts a positional first prompt, but `dispatch` handles the first prompt after readiness like the other kinds.
+Launch with `supervisr dispatch <name> --kind codex`. Default flags: `--yolo -m gpt-6-astra -c model_reasoning_effort=xhigh` (`--yolo` = `--dangerously-bypass-approvals-and-sandbox`; override model with `--model`, effort with `--effort`). Codex accepts a positional first prompt, but `dispatch` handles the first prompt after readiness like the other kinds.
 
 **Session id / transcript.** herdr's Codex integration reports the session id (install once: `herdr integration install codex`). Rollout at `~/.codex/sessions/YYYY/MM/DD/rollout-<ISO-ts>-<session-id>.jsonl`; the first line is `session_meta` with `payload.id`/`payload.cwd`. Codex does not write the rollout until its first turn.
 

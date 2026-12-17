@@ -36,8 +36,8 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 # Launch defaults. Deliberate choices, visible in --help; override per dispatch.
 DEFAULT_EFFORT = "xhigh"
 DEFAULT_MODEL = {
-    "claude": "claude-fable-5",
-    "codex": "gpt-5.6-sol",
+    "claude": "claude-opus-5-5",
+    "codex": "gpt-6-astra",
     "pi": "openai-codex/gpt-5.6-sol",   # reasoning level appended as :<effort>
 }
 DEFAULT_TAB_PLACEMENT = True   # each dispatched agent gets its own tab unless --split/--pane
