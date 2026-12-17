@@ -62,7 +62,7 @@ The percentage is one signal alongside session depth, tool-turn count, coherence
 ## 7. Done signals
 
 - Final assistant message with no pending tool calls; `supervisr status` shows `turn=idle` and herdr `done`/`idle`.
-- Worker says "all done" / "ready for review" **and** validations actually ran (verify read-only with `git`/tests, or ask the worker to run them per the verification ladder in `core.md`).
+- Worker says "all done" / "ready for review" after its validations ran.
 
 ## 8. Stepping away / resume
 

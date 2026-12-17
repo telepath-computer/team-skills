@@ -9,8 +9,8 @@ the Claude Code scheduling mechanism and cadence.
 A Claude Code supervisor must not launch work in a subagent inside its own
 Claude Code process, through the `Agent` tool, a fork, a workflow or any similar
 in-harness mechanism, unless the user specifically tells it to for that piece of
-work. Every agent it starts, whether a worker, a reviewer, a researcher or a
-verifier, runs as a separate process in its own herdr pane, launched with
+work. Every agent it starts, whether a worker, a reviewer or a researcher,
+runs as a separate process in its own herdr pane, launched with
 `supervisr dispatch` and supervised as this skill directs.
 
 The reason: even in bypass-permissions mode, agents still occasionally run
@@ -25,10 +25,6 @@ This makes long-running autonomous work impossible, such as a multi-phase plan
 or a build expected to progress overnight. One prompt can set a project back by
 a full night. In one observed case, an overnight build subagent waited at a
 single prompt for seven and a half hours before anyone saw it.
-
-Where `core.md` mentions spawning a subagent, such as Rung 2 of the verification
-ladder, a Claude Code supervisor does that by dispatching a short-lived worker in
-its own herdr pane and worktree, reading its result, and stopping it.
 
 ## Start and maintain the heartbeat
 

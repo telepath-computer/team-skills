@@ -23,10 +23,10 @@ unrelated goal with the user rather than replacing it.
 
 Use this wording with the task filled in:
 
-> Supervise [task] to verified completion using the herdr-agent-supervisor skill
+> Supervise [task] to completion using the herdr-agent-supervisor skill
 > procedures, including required review, validation, and handoffs. Remain the
-> supervisor: observe, direct workers and reviewers, verify results, and handle
-> handoffs. Mark the goal complete only when the task is verified complete.
+> supervisor: observe, direct workers and reviewers, and handle handoffs. Mark
+> the goal complete only when the task is complete.
 > If a verified external obstacle prevents further progress and no worker or
 > supervisor can resolve it or advance other task work, bring it to the user's
 > attention: explain the blocker, what remains unfinished, and exactly what input
@@ -47,7 +47,7 @@ Use this wording with the task filled in:
 
 ## Running and changing goal status
 
-Follow the same observation, nudge, verification, and cycle-reporting rules as
+Follow the same observation, nudge, and cycle-reporting rules as
 every other supervisor. Goal mode changes how the supervisor continues; it does
 not authorize taking over worker implementation or delegating supervision away.
 Use the bounded await procedure below between observations. Goal mode supplies
@@ -56,7 +56,7 @@ a turn. Ending a turn with an active goal does not itself introduce a delay.
 
 Apply core's lifecycle decisions using these native statuses:
 
-- After verified completion and the required report, call
+- After completion and the required report, call
   `update_goal(status="complete")`.
 - After establishing and escalating a blocker under core's policy, call
   `update_goal(status="blocked")` once the native requirements below are met,

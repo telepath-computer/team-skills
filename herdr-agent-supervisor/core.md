@@ -36,7 +36,6 @@ While the worker is active, do **not** in its repo or runtime:
 - Run any command that mutates filesystem state
 - Kill, restart, or attach to processes the worker started
 - Change env vars, config files, or background services it depends on
-- Spawn a subagent that does any of the above without `isolation: "worktree"`
 
 This rule exists because violating it has caused real data loss. Stash/pop cycles, "quick" branch switches, and "I'll put it back" all look safe and all destroy work in practice.
 
@@ -50,7 +49,6 @@ If you must intervene, promote to *intervene* mode explicitly: state what you'll
 - Manage your own continuation using the heartbeat file for your supervisor harness, selected in `SKILL.md`.
 - Read the worker's live screen with `supervisr screen` (liveness/anomaly only, not routine observation)
 - Write to your own state directory `~/.local/state/supervisr/`
-- Start research agents for code investigation in their own isolated worktree, by the mechanism your harness's heartbeat file allows (a Claude Code supervisor dispatches them as separate herdr workers, never as in-harness subagents)
 
 ## Supervisor heartbeat, worker nudges, and two kinds of completion
 
@@ -58,7 +56,7 @@ Keep these concepts separate:
 
 - The **supervisor heartbeat** is the supervisor's global self-nudging timer. It periodically returns the supervisor to its dynamic duties: reassess the overall goal, observe whichever workers or systems currently matter, and decide what to do next. A heartbeat fire does not imply that any worker should receive a message.
 - A **worker nudge** is a deliberate `supervisr send` decision to help a worker continue an established, unfinished assignment. It is one possible supervisor action, not the purpose or guaranteed result of a heartbeat.
-- **Worker completion** means one worker's current assignment is done. Stop nudging that worker about the completed assignment, verify the result, and reassess the overall goal. Worker completion may lead to review, a new dispatch, a phase transition, or eventual supervisor completion; it never by itself tears down the supervisor heartbeat.
+- **Worker completion** means one worker's current assignment is done. Stop nudging that worker about the completed assignment and reassess the overall goal. Worker completion may lead to review, a new dispatch, a phase transition, or eventual supervisor completion; it never by itself tears down the supervisor heartbeat.
 - **Supervisor completion** means the supervisor's overall assignment is definitively complete. This is distinct from a worker, task, review, slice, or phase being complete.
 
 The supervisor heartbeat remains alive across worker handoffs, idle periods, reviews, and task or phase transitions while agent-owned progress can still occur. Tear it down when supervision reaches a **steady-state no-action condition**: another heartbeat, without user input or a new assignment, would only observe and report the same state because there is no legitimate supervisory action left to take.
@@ -150,7 +148,7 @@ Add more only when conveying new external information the worker cannot derive o
 
 Never enumerate remaining steps, files, validations, cleanup, sequencing, failure handling, or completion criteria that the worker can derive. Never turn transcript observations into a checklist for the worker. Never use a nudge to repeat the original assignment in more detail. If the message starts becoming a list, delete the list and send `Continue.`
 
-A genuinely new supervisor-owned instruction, such as a specific verification request under the verification ladder, is not a continuation nudge. Ask only for that result. Do not attach a reconstruction of the worker's remaining job.
+A genuinely new supervisor-owned instruction, such as a request for one specific result, is not a continuation nudge. Ask only for that result. Do not attach a reconstruction of the worker's remaining job.
 
 Bad:
 
@@ -166,79 +164,9 @@ An idle worker is in exactly one of three states:
 
 1. **Still working on established goal** — went idle to report progress. Action: nudge to continue when that will help.
 2. **Waiting for direction** — the worker's goal is complete or it has no defined next work. Action: don't nudge; reassess the overall goal and decide what comes next.
-3. **Worker complete** — the worker's current assignment is fully complete, all validation passed, and no issue remains within that assignment. Action: stop nudging it about the completed assignment, verify the result, and continue the supervisor's duties. Do not tear down the supervisor heartbeat unless a supervisor-level teardown condition is independently true.
+3. **Worker complete** — the worker's current assignment is fully complete, all validation passed, and no issue remains within that assignment. Action: stop nudging it about the completed assignment and continue the supervisor's duties. Do not tear down the supervisor heartbeat unless a supervisor-level teardown condition is independently true.
 
 Do not confuse idle with stalled. Sometimes idle means the worker is waiting for *you*. All workers being idle does not by itself mean supervision is complete.
-
-## Verification stance
-
-- **Verify worker claims read-only.** When the worker says it wrote a file, ran tests, or fixed a bug, confirm with `git diff`, `git status`, or by reading the file.
-- **Reference implementations are ground truth.** When a working reference exists, the worker should compare line-by-line against it, not re-derive from first principles.
-- **"External system is broken" is usually wrong.** When the worker concludes an upstream dependency is broken, almost always the bug is in the worker's own code or config. Verify against source before accepting.
-
-## Verification ladder
-
-When you need to verify a worker claim or check something the worker hasn't reported, climb the ladder from cheapest to most invasive. Use the lowest rung that gets you a reliable answer.
-
-### Rung 1: ask the worker to run the validation
-
-Often the simplest correct path. The worker is already in the right environment, on the right branch, with the right uncommitted state. Ask it to do the validation, report the result, and continue.
-
-```
-supervisr send <id> "Run the unit tests for the auth module and report pass/fail."
-```
-
-```
-supervisr send <id> "Run 'cargo check' and report the result."
-```
-
-This works well when:
-- The validation is deterministic and short (tests, type-check, lint, a small script).
-- You trust the worker to actually run it and report honestly (verify against the persisted entries afterward).
-- The worker has the necessary context loaded already, which avoids you re-deriving environment.
-
-Ask for the validation result without prescribing what the worker should do afterward. Once the worker reports, decide the supervisor's next action. If the established assignment remains active and no new direction is needed, follow up with `supervisr send <id> "Continue."`.
-
-### Rung 2: spawn a subagent for independent verification
-
-When you don't want to interrupt the worker, or you want an *independent* verification that doesn't go through the worker, spawn a subagent in your own supervisor environment. The exact mechanism depends on which agent kind you are: a Claude Code supervisor does not use its in-harness `Agent` tool for this (see `heartbeats/claude.md`); like Pi, it dispatches a fresh short-lived worker in its own herdr pane and worktree; Pi has no isolation flag, so its "subagent" is a fresh short-lived worker launched in its own worktree cwd (dispatch it, read its result, tear it down). Whatever the mechanism, the isolation classes below decide how much protection it needs.
-
-How much protection the subagent needs depends on **what it will do**, not just on which rung you're at. Classify the work first, then pick the mechanism.
-
-**Class A — purely read-only research.** The subagent will only read: source code, git history, dependency source, logs, transcripts, documentation. No file writes, no commands that mutate state, no test or build runs. Examples:
-
-- "Read `run_agent.py` lines 8000-8500 and tell me what `tool_progress_callback` is."
-- "Walk the git log on branch X and summarize commits touching `auth/`."
-- "Find any callers of `legacyHandler` in the supervised repo."
-
-Class A subagents do not strictly require isolation — they wouldn't write anything anyway. Isolation is still a useful safety net (an agent told "read-only" can decide to "fix a typo" or "run the build to be sure"), but it's not load-bearing. If your environment makes isolation cheap (`supervisr dispatch --worktree`), use it as default. If isolation is expensive in your environment (e.g., manual `git worktree add`), you can skip it for genuinely small read-only tasks — but be explicit in the subagent's prompt that it must not run any commands that mutate state.
-
-**Class B — verification that runs commands.** The subagent will run tests, builds, type-checks, lint, scripts, anything that touches the filesystem, processes, or network. **Isolation is required.** Without it the subagent can clobber the worker's uncommitted changes and break the worker's environment.
-
-**Class C — verification with shared external state.** The subagent's commands touch resources outside any worktree the worker is also using: ports, dev servers, package caches, container state, network services, quotas. **Isolation is necessary but not sufficient.** Drop back to Rung 1 (ask the worker, who already owns the environment) or Rung 3 (worker checkpoints, you verify via a fresh isolated environment), or arrange explicit coordination — don't spawn a Class C subagent that pretends to be safe just because it's in a worktree.
-
-If you're not sure which class applies, assume the next one up. Bias toward isolation; the cost is small, the safety is real.
-
-**The subagent verifies committed reality, not the worker's in-progress reality.** A worktree (or any clean-checkout subagent) is created from a committed git ref — typically `HEAD`. It does **not** include uncommitted changes in the worker's working tree. So:
-
-- If the worker says "I just fixed X" and you spawn a Class A or B subagent to verify, you may be inspecting the *previous* state of X, not the current one.
-- Worker-side state changes that aren't in git — installed dependencies, env vars in the worker's shell, files outside the repo — are also absent.
-- The subagent may be missing scaffolding the worker depends on (a freshly added file, a renamed module) and verification will fail in confusing ways unrelated to the actual claim.
-
-Frame your verification questions accordingly: ask things that committed reality can answer. If the question requires the worker's uncommitted state, escalate to Rung 3.
-
-### Rung 3: ask the worker to checkpoint, then subagent
-
-When you need to verify the worker's *current* state and a subagent against `HEAD` won't reflect it (and Rung 1 isn't appropriate — e.g., the verification involves something the worker shouldn't run, or you specifically need an independent perspective), ask the worker to pause and commit:
-
-```
-supervisr send <id> "Pausing for verification — please commit your current WIP (any throwaway message is fine) so I can read the current state. Reply when committed."
-```
-
-This is explicit interaction, not silent intervention — the worker knows you've paused it and why. After it confirms, spawn the Rung 2 subagent against the new `HEAD`, get an accurate picture, then `supervisr send <id> "Verified X — resume your work."`
-
-Rung 3 is a valid escalation of the supervisor stance. You've stepped briefly out of pure observation and asked the worker to cooperate so you can verify it. Document with `supervisr note --tag supervisor`.
-- **Reuse of identifiers from failed runs poisons diagnostics.** Insist the worker uses fresh inputs for each diagnostic probe.
 
 ## Worker anti-pattern catalog
 
@@ -257,13 +185,13 @@ When you spot one of these, send a direct correction. Do not let it ride.
 
 **Do not hand supervisor duties to a worker agent to shirk your own coordination work.** Workers do the work; the supervisor does the cross-agent coordination and higher-level goal driving. This division is not negotiable and is not yours to redistribute.
 
-The failure has a recognizable arc, observed in practice: a worker spontaneously coordinates with another worker (e.g., drives its own review with a reviewer agent) and it *works* — faster, fewer supervisor round-trips. The supervisor then ratifies the pattern ("drive the review peer-to-peer; I'll verify outcomes"), keeping the easy half (verification) while offloading the real coordination (dispatching, waiting, relaying). It reads as efficiency. It is abdication, and the costs arrive quickly:
+The failure has a recognizable arc, observed in practice: a worker spontaneously coordinates with another worker (e.g., drives its own review with a reviewer agent) and it *works* — faster, fewer supervisor round-trips. The supervisor then ratifies the pattern ("drive the review peer-to-peer"), keeping the easy part while offloading the real coordination (dispatching, waiting, relaying). It reads as efficiency. It is abdication, and the costs arrive quickly:
 
 - **Workers grow supervisor machinery.** A worker told to "drive" another agent must *wait* on that agent, so it arms itself timers and polling loops — context burned on supervision instead of work, and machinery the supervisor doesn't control.
 - **Dual supervision with no authority.** Two agents now nudge and watch the same target; neither's picture of state is authoritative; double-nudges and dropped handoffs follow.
 - **Accountability blurs.** When the loop stalls, the supervisor no longer knows whether the worker is working, waiting, or supervising — and neither does the user.
 
-The correct shape: a worker that finishes reviewable work **ends its turn** with a ready signal in its report. The supervisor dispatches the reviewer, watches, relays findings back, and verifies commits. Waiting on agents is supervisor work — the supervisor has the heartbeat; workers should never need one.
+The correct shape: a worker that finishes reviewable work **ends its turn** with a ready signal in its report. The supervisor dispatches the reviewer, watches, and relays findings back. Waiting on agents is supervisor work — the supervisor has the heartbeat; workers should never need one.
 
 The tell: **if a worker needs a timer, or is waiting on another agent, supervision has leaked into it.** Reclaim it.
 
@@ -518,9 +446,9 @@ A worker's current assignment is **complete** when:
 - Its documentation reflects the final state.
 - No blocker remains within that assignment.
 
-When a worker is complete, do not keep nudging it about completed work. Verify its claims, record the result when useful, and reassess the supervisor's overall assignment. You may dispatch follow-up work or a new assignment, but that is a new supervisory decision rather than a "continue" nudge.
+When a worker is complete, do not keep nudging it about completed work. Record the result when useful, and reassess the supervisor's overall assignment. You may dispatch follow-up work or a new assignment, but that is a new supervisory decision rather than a "continue" nudge.
 
-Apply the steady-state test before teardown: if another heartbeat could still dispatch, verify, review, transition, remediate, or report new agent-produced evidence, supervision is not finished.
+Apply the steady-state test before teardown: if another heartbeat could still dispatch, review, transition, remediate, or report new agent-produced evidence, supervision is not finished.
 
 Tear down the supervisor heartbeat only when one of these is definitively true:
 

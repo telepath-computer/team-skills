@@ -23,7 +23,7 @@ Read both, in full, before running any `supervisr` command:
    (`skills/herdr/SKILL.md` at your installed herdr version) first.
 2. **This skill's own supporting files:**
    - `./core.md` — the supervisor *stance* (stance ladder, don't-perturb, nudge/idle
-     taxonomy, verification ladder, reporting principles, `/compact` rule,
+     taxonomy, reporting principles, `/compact` rule,
      compaction orientation, completion/teardown). supervisr changes the transport,
      not the stance.
    - **Exactly one heartbeat file, selected by the harness running YOU, the
