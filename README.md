@@ -11,7 +11,8 @@ This repository contains skills authored by and used within the Telepath team to
 - [Herdr Agent Triad](herdr-agent-triad/) — Launch an idle supervisor, worker, and reviewer group in herdr-core.
 - [Herdr Protocol Alpha](herdr-protocol-alpha/) — Prepare an isolated checkout and an idle agent triad in herdr-core for a development task.
 - [Logical Merging](logical-merging/) — Reconcile the policies and assumptions of two branches, not only Git's textual conflicts.
-- [Plain English](plain-english/) — Write clearly without private shorthand, undefined labels, or compressed jargon.
+- [Plain English](plain-english/) — A short reminder to apply Plain English Full, cheap enough to invoke repeatedly.
+- [Plain English Full](plain-english-full/) — Write clearly without private shorthand, unexplained references, or mannered prose, keeping the technical substance.
 - [PR Writing](pr-writing/) — Describe a pull request's final net change for squash-merge review.
 - [Test Iteration Discipline](test-iteration-discipline/) — Choose focused test commands while iterating and broader validation only when warranted.
 - [Topical PR Review](topical-pr-review/) — Organize a pull request's files and diffs into a hierarchy of logical, thematic changes.
