@@ -1,58 +1,46 @@
 ---
 name: cold-reader
-description: Write documents — user guides, READMEs, PR descriptions, specs, proposals, commit bodies, code comments — for a reader who has no history. Use when authoring or editing any text a future reader will encounter cold, with no memory of prior versions, abandoned alternatives, or the conversation that produced the text. Triggers include user requests to apply "cold-reader policy", make a document "forward-looking", remove references to "old" / "previous" / "deprecated" / "removed" behavior the reader has no context for, or scrub a document of iteration-history framing.
+description: >-
+  Write or edit guides, READMEs, PR descriptions, specs, proposals, commit bodies, and code comments
+  for readers without the development history. Use for "cold-reader policy", "forward-looking"
+  documents, or requests to remove iteration-history framing and references to "old", "previous",
+  "deprecated", or "removed" behavior the reader cannot see.
 ---
 
 # Cold-reader policy
 
-The reader has no priors.
+Write for someone who sees the document but did not attend the design conversation or watch implementation iterate. Describe what exists. Every reference should be findable in the document, its visible diff, or the current code or system; otherwise it makes the reader wonder about context they should not need.
 
-A document — user guide, README, PR description, spec, proposal, commit body, code comment — is published into a world where the reader sees only what is in front of them. They did not sit through the design conversation. They did not watch the implementation iterate. They do not know what was tried and abandoned, what was renamed, what used to exist, or which alternatives were rejected.
+## Establish what the reader can see
 
-Write for that reader. Describe what exists, not what was.
+- **Guides and READMEs:** a user who installed today and knows no prior release.
+- **PR descriptions:** a reviewer with the final squash diff against the PR's actual base branch and that base's state, without intermediate commits.
+- **Specs and proposals:** an implementer or reviewer reading in isolation, without chat transcripts.
+- **Commit messages:** someone using `git log -p` or `git blame`, with this commit's diff and message.
+- **Code comments:** a maintainer reading the function in isolation, perhaps years later or after refactoring.
 
-## The cold reader, by context
+Ask: can this reader find every thing the text references? A fact known only from your reasoning, chat, or abandoned work is unavailable even if it feels established to you.
 
-The reader who sees no history takes a different concrete shape per document type. The rule is the same; the visible surface differs.
+## Describe the present and make comparisons visible
 
-- **User docs, guides, READMEs.** Cold reader = a user who installed the software today, never saw any prior version, has no memory of last week's release.
-- **PR descriptions.** Cold reader = a code reviewer who sees the squash diff against `main` and the current state of `main`. They did not live inside the branch.
-- **Specs / proposals.** Cold reader = a future implementer or reviewer who reads the document in isolation, without the chat transcripts that produced it.
-- **Commit messages.** Cold reader = a git archaeologist running `git log -p` or `git blame`. They see this commit's diff and message and nothing of the surrounding work.
-- **Code comments.** Cold reader = a future maintainer reading the function in isolation, possibly years later, possibly in a refactored file.
+Describe what is, without narrating what was considered, renamed, or removed unless the reader can see it. For phrases such as "Y not X", "X is removed", "instead of X", or "X is no longer supported", check whether X is visible. If it is not, state Y directly.
 
-For each context, the operating question is: **can the reader open the document and find every thing it references?** If a referenced thing is not in the document, not in the diff, not in the current state of the code or system, the reference is invisible — and worse than invisible, because it tells the reader they are missing the answer to a question they should not be expected to hold.
+Comparisons work when both sides are available:
 
-## The hard rule
+- "Removed flag `--foo`" in a PR when the flag exists in the base and its deletion is in the diff.
+- An export rename in a migration guide or changelog whose purpose is to bridge versions.
+- A comment comparing behavior with another real, current function.
+- A spec referring to an earlier section of itself.
 
-Describe what is. Do not describe what was, what was considered, or what was removed, unless the thing being referenced is visible to the reader.
+A squash reviewer cannot see an implementation abandoned during the branch's development. Compare against the base, even for a branch with a long history.
 
-If you find yourself writing "Y not X", "X is removed", "X is no longer supported", "in place of X", "instead of X", "rather than X" — **stop**. Check whether X is visible. If not, delete the reference and rewrite as a forward statement of what currently exists.
+Explain useful rationale positively: "Library X provides Y." Unshipped library W adds no context to that statement. Rationale that requires discussing unshipped alternatives belongs in design or architectural decision records, internal notes, or the incremental commit recording the choice. Those records explicitly preserve history; user docs and PR bodies do not serve that purpose.
 
-## Analogy
-
-You are going to dinner and chose a black shirt over a blue shirt you tried on first. You say "I'm wearing my black shirt." You do not say "I'm wearing my black shirt, NOT the blue one." The blue shirt is irrelevant to anyone who did not help you pick. Mentioning it doesn't reassure them; it tells them they are missing important context about the blue shirt, when in fact the blue shirt was only ever live in your closet during dressing.
-
-## Comparisons that are allowed
-
-A comparison is fine when both sides are visible to the reader of this document:
-
-- A PR description can say "removed flag `--foo`" because `--foo` exists in `main` and the reviewer can see its deletion in the diff.
-- A migration guide, or change log, can say "the export name changed from X to Y" because the document's explicit purpose is to help readers who DO have the priors bridge to the new state — the document is for warm readers and cold readers who are explicitly looking to understand history.
-- A code comment can say "this differs from `frobnicate()` because we need to skip Z" if `frobnicate()` is real current code.
-- A spec can reference an earlier section of itself.
-
-A comparison is not fine when the other side is only in your head, in your chat history, in an abandoned branch, or was abandoned during the scope a task's complex journey.
-
-## Forward-looking rationale
-
-It is fine — sometimes essential — to explain *why* the current design is the way it is. Frame the rationale forward: "library X is used because it gives us Y." Do not frame as a contrast against unshipped alternatives: "library X is used instead of library W" when W never lived in either the current state or any state the reader can see.
-
-If a rationale only makes sense by contrasting against an alternative that lived during development but did not land, the rationale belongs in design docs, internal notes, or commit messages on the specific commits that introduced the choice — not in user-facing docs or PR descriptions. Such design and architectural decision records, internal notes, and incremental commit messages, by definition do not follow "cold reader" policy.
+Migration sections may discuss prior behavior because their readers need it. Feature descriptions, API references, and conceptual overviews in the same document should still describe the present.
 
 ## Self-audit before publishing
 
-Search the draft mechanically for these markers:
+Mechanically search the draft for these markers:
 
 - `not`, `no longer`, `not yet`, `not currently`
 - `instead of`, `rather than`, `in place of`, `as opposed to`
@@ -62,19 +50,6 @@ Search the draft mechanically for these markers:
 - `we considered`, `we explored`, `we tried`, `we chose`
 - `instead`, `however`
 
-For each hit, ask: **is the thing being referenced visible to the reader of this document?** If no, rewrite the sentence to describe what exists.
+Inspect each hit for an invisible comparison; these words are signals, not automatic violations. Rewrite references the reader cannot resolve as statements of what exists.
 
-The grep is mechanical and catches the easy violations. The harder ones are framings the grep won't catch: implicit assumptions of a baseline the reader doesn't share, references to "the old way" without saying old-relative-to-what, sentences that only make sense to someone who watched the iteration. Re-read end-to-end with the cold-reader question in mind: "If I were reading this for the first time today, with no prior knowledge of this project, would this sentence confuse me or make me wonder about something I cannot see?"
-
-## When the rule is hardest
-
-- **Migration sections in release notes.** These genuinely reference both old and new state because they're written FOR readers who have priors. Comparisons are valid here. But everything else in the doc — feature descriptions, API references, conceptual overviews — should still describe what is, not what was.
-- **PR descriptions for branches with long iteration history.** The reviewer reads the squash diff; they see `main` and your branch's final state. They do NOT see intermediate commits, abandoned implementations, or alternatives you considered. Forward-only.
-- **Docs that have lived through several rewrites.** Hardest of all. Old "the new system does X" framings calcify in. The doc passes through multiple authors, each leaving a layer of "the new behavior" framing that becomes stale relative to whichever rewrite is current. Re-read end-to-end with the cold-reader question.
-- **Replacing a paragraph that itself violates the rule.** When editing, do not just patch the surface phrasing — read the surrounding context and check whether the paragraph's structure assumes a baseline the reader doesn't have.
-
-## Operating principle
-
-Write for someone who has no history.
-Describe what is, not what was.
-Comparisons are allowed only when both sides are visible.
+Then read end-to-end. Search misses implicit baselines and structures that assume the reader watched the work. Check whether someone opening the document today would wonder about something unavailable to them. Repeated rewrites often leave stale "new system" framing. When replacing a paragraph, inspect the surrounding structure too; changing individual words does not repair an argument built around an unseen alternative.
