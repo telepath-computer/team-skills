@@ -15,6 +15,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 # Initialize state in isolation before importing modules that cache its paths.
 os.environ["SUPERVISR_STATE_ROOT"] = tempfile.mkdtemp(prefix="supervisr-tests-")
+import offline  # noqa: F401  (must precede the supervisrlib imports below)
 from supervisrlib import state
 from supervisrlib.names import NAME_POOL, next_name
 from supervisrlib.cli import Supervisr
@@ -61,22 +62,22 @@ class NamesTests(unittest.TestCase):
         self.assertEqual(next_name(lambda: []), NAME_POOL[16])
 
     def test_cli_checks_all_agents_including_idle_other_workspace(self):
-        app = Supervisr(argparse.Namespace(workspace="w1", json=True))
+        app = Supervisr(argparse.Namespace(json=True))
         app.client = Mock()
-        app.client.agents.return_value = [
-            {"name": "alice", "workspace_id": "w2", "agent_status": "idle"}]
+        app.client.terminals.return_value = [
+            {"name": "alice", "labels": {"herdr.space": "s2"}, "status": {"state": "idle"}}]
         with contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(app.cmd_name(), 0)
         self.assertEqual(output.getvalue().strip(), '{"name": "bob"}')
-        app.client.agents.assert_called_once_with()
+        app.client.terminals.assert_called_once_with()
 
     def test_dispatch_collision_precedes_any_creation(self):
         app = Supervisr(argparse.Namespace(name="alice"))
         app.client = Mock()
-        app.client.agents.return_value = [{"name": "alice"}]
+        app.client.terminals.return_value = [{"name": "alice"}]
         with self.assertRaisesRegex(SystemExit, "already in use"):
             app.cmd_dispatch()
-        self.assertEqual([call[0] for call in app.client.mock_calls], ["agents"])
+        self.assertEqual([call[0] for call in app.client.mock_calls], ["terminals"])
 
 
 if __name__ == "__main__":
