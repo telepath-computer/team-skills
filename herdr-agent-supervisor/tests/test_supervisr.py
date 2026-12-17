@@ -186,6 +186,28 @@ class ClaudeAdapterTests(unittest.TestCase):
 
 
 class PiCodexSmokeTests(unittest.TestCase):
+    def test_codex_progress_is_busy_until_completion(self):
+        started = {"type": "event_msg", "payload": {"type": "task_started"}}
+        for entry_type, payload in [
+            ("event_msg", {"type": "agent_message", "phase": "commentary"}),
+            ("response_item", {"type": "message", "role": "assistant", "phase": "commentary"}),
+            ("response_item", {"type": "message", "role": "assistant", "channel": "analysis"}),
+        ]:
+            with self.subTest(payload=payload):
+                rows = [started, {"type": entry_type, "payload": payload}]
+                self.assertEqual(codex_ad.turn_state(rows), "busy")
+                rows.append({"type": "event_msg", "payload": {"type": "task_complete"}})
+                self.assertEqual(codex_ad.turn_state(rows), "idle")
+
+    def test_codex_final_and_unlabelled_messages(self):
+        for phase in ("final_answer", None):
+            payload = {"type": "message", "role": "assistant"}
+            if phase:
+                payload["phase"] = phase
+            self.assertEqual(codex_ad.turn_state([
+                {"type": "response_item", "payload": payload}
+            ]), "idle")
+
     def test_pi_active_branch(self):
         d = Path(_TMP) / "pi"
         d.mkdir(exist_ok=True)
