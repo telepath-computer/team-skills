@@ -58,7 +58,7 @@ target and scope explicitly. The role comes from its assignment; there is no
 separate reviewer agent kind. State whether it should only report findings or may
 also edit files. A review-only assignment does not change dispatch's `--yolo`
 permission defaults. The reviewer ends its turn with findings and validation
-limits; the supervisor relays findings and directs implementation.
+limits; the supervisor relays findings as signal, not authority.
 
 ## 8. Stepping away / resume
 
