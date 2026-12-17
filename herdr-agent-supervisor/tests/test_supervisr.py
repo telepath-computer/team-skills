@@ -195,6 +195,25 @@ class ClaudeAdapterTests(unittest.TestCase):
         self.assertEqual(source, "statusline")
 
 
+class IdleCompactionTests(unittest.TestCase):
+    SUMMARY = {"type": "user", "isCompactSummary": True, "message": {"role": "user", "content": "summary"}}
+
+    def test_idle_compaction_notice_after_the_summary(self):
+        entries = [{"type": "system", "subtype": "compact_boundary"}, self.SUMMARY,
+                   {"type": "system", "subtype": "informational",
+                    "content": "Compacted while idle, before the prompt cache expired"}]
+        self.assertTrue(claude_ad.compacted_while_idle(entries))
+
+    def test_compaction_during_a_turn_is_not_idle(self):
+        entries = [{"type": "system", "subtype": "compact_boundary"}, self.SUMMARY]
+        self.assertFalse(claude_ad.compacted_while_idle(entries))
+
+    def test_a_later_message_wins(self):
+        entries = [{"type": "system", "content": "Compacted while idle"},
+                   {"type": "user", "message": {"role": "user", "content": "go on"}}]
+        self.assertFalse(claude_ad.compacted_while_idle(entries))
+
+
 class PiCodexSmokeTests(unittest.TestCase):
     def test_codex_progress_is_busy_until_completion(self):
         started = {"type": "event_msg", "payload": {"type": "task_started"}}
