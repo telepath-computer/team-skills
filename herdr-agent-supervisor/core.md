@@ -48,6 +48,7 @@ If you must intervene, promote to *intervene* mode explicitly: state what you'll
 - Read files (Read tool, `cat`, `head`)
 - Read git state (`git status`, `git log`, `git diff`, `git branch`)
 - Run `supervisr` commands (read-only against the worker by design, except `send`/`answer`/`dispatch` which write to the worker's input)
+- Manage your own continuation using the heartbeat file for your supervisor harness, selected in `SKILL.md`.
 - Read the worker's live screen with `supervisr screen` (liveness/anomaly only, not routine observation)
 - Write to your own state directory `~/.local/state/supervisr/`
 - Spawn research agents *with* `isolation: "worktree"` for any code investigation
@@ -63,7 +64,7 @@ Keep these concepts separate:
 
 The supervisor heartbeat remains alive across worker handoffs, idle periods, reviews, and task or phase transitions while agent-owned progress can still occur. Tear it down when supervision reaches a **steady-state no-action condition**: another heartbeat, without user input or a new assignment, would only observe and report the same state because there is no legitimate supervisory action left to take.
 
-A temporary wait is not a steady state. Keep the heartbeat active while a worker, process, build, test, review, or other already-dispatched operation can still complete and create the next supervisory action. Tear it down when the overall assignment is definitively complete, when further progress definitively requires user input and the exact blocker or handoff has been stated, or when the user explicitly says to stop. If the user later resumes the assignment, create the canonical heartbeat again.
+A temporary wait is not a steady state. Keep the heartbeat active while a worker, process, build, test, review, or other already-dispatched operation can still complete and create the next supervisory action. Tear it down when the overall assignment is definitively complete, when further progress definitively requires user input and the exact blocker or handoff has been stated, or when the user explicitly says to stop. If the user later resumes the assignment, resume continuation using your harness's heartbeat procedure.
 
 ### Canonical supervisor-heartbeat prompt
 
@@ -94,12 +95,12 @@ predicate instead of the result.**
 
 Concretely, prefer the left column:
 
-| Send this | Not this |
-|---|---|
-| "Read the current baseline from `expected-failing-tests.txt` at your branch point." | "The baseline is 125." |
-| "Your job owns whatever is tagged with its own identifier — check." | "Your job owns 114 of them." |
+| Send this                                                                                       | Not this                                              |
+| ----------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| "Read the current baseline from `expected-failing-tests.txt` at your branch point."             | "The baseline is 125."                                |
+| "Your job owns whatever is tagged with its own identifier — check."                             | "Your job owns 114 of them."                          |
 | "The trunk has moved since your branch point; read the delta and say whether it can reach you." | A hand-listed enumeration of the intervening commits. |
-| "Find the tests this assertion cites and confirm they still exist." | A list of the three test names you looked up. |
+| "Find the tests this assertion cites and confirm they still exist."                             | A list of the three test names you looked up.         |
 
 **The exception is information that exists nowhere they can look** — a decision you made, a constraint
 from outside their environment, something another worker discovered that is not yet written down. That
@@ -253,47 +254,37 @@ The tell: **if a worker needs a timer, or is waiting on another agent, supervisi
 
 **Draw the read line and the act line, and issue both as instructions.** On shared-user machines every agent can technically read this skill and run `supervisr` — file permissions cannot confine them, so the boundary only exists if you state it in kickoffs. The calibrated rule: *awareness* of this skill via the harness's skill listing is unavoidable and fine; *reading* its contents is off-limits to workers — it is the supervisor's operating manual, and a worker who has read it is one step from using it; *acting* on supervision capabilities (contacting other agents, arming watch loops, pacing itself with timers) is the hard violation and an immediate correction signal. Observed in practice: a worker browsing the skills directory for an unrelated skill read this one's docs and began driving its own review loop with another agent; the supervisor then compounded the error by ratifying it. State the rule at kickoff, treat worker references to supervision tooling as NEEDS_CORRECTION, and reclaim any coordination that has leaked.
 
-## Supervisor anti-pattern: holding a turn open to wait on a worker
+## Waiting and reassessment
 
-**Never block your own turn waiting for a worker to reach a condition.** You already have a loop. Use it, and do not try to optimize around it.
+Use your harness's heartbeat procedure to return to supervision on a relevant
+event or at the chosen reassessment interval. On either an event or timeout,
+reassess current evidence across the assignment. Do not
+replace that reassessment with a script polling until a worker emits guessed
+text, writes a predicted file, or reaches an assumed state. A wrong premise can
+leave such a script waiting after the work finished or for something that will
+never happen.
 
-`supervisr events` is the one sanctioned exception: it streams herdr status transitions for the agents in scope from herdr's event hub, and may run under a host background-command facility (a Monitor) as an accelerator while a recurring heartbeat stays active as the backstop. It fires on herdr's authoritative state, not on a text pattern you guessed, so it is not the wrong-premise trap below. It still does not permit a foreground wait that holds the supervisor's active turn open.
+The harness-specific heartbeat files implement waiting and continuation.
+Awaiting authoritative agent state changes with a bounded timeout is a valid
+way to return to reassessment; it does not depend on guessed worker output.
+A timeout is a reason to check progress, not evidence of failure or blockage.
+Preserve the user's ability to interrupt supervision and reassess other workers.
 
-This rule is about the *mechanism*, not any one tool. All of these are the same anti-pattern:
+A worker or reviewer can reason for twenty minutes or longer without visible
+output. Elapsed time, silence, unchanged status, or having no useful nudge to send
+does not establish a blocker. Keep supervising while dispatched work can still
+produce the next result. Investigate suspected failures using evidence.
 
-- A `Monitor` script polling for a worker condition.
-- A `Bash` loop that spins until a pattern appears — `until supervisr status … | grep -q "…"; do sleep 5; done`, `while ! test -f …; do sleep 10; done`, or any variant.
-- A long foreground command whose only purpose is to delay until a worker finishes.
-- Chained short sleeps that add up to the same wait.
+### `supervisr events` — optional event notifications
 
-Reaching for `Bash` instead of `Monitor` does not make it a different thing. If the supervisor's turn is being held open until a worker does something, it is this anti-pattern.
-
-The failure mode is concrete and observed twice. **First**, the supervisor writes a poll for some condition ("ctx dropped below 100k", "this file exists", "the verify run printed its summary"), arms it with a multi-minute timeout, and walks away. If the supervisor's *premise* is wrong — the slash command was never actually sent so no compaction is in progress; the run already finished before the loop started; the pattern never appears because a redrawing terminal UI scrolled it away — the condition never fires and the supervisor sits silent for the entire timeout. The user has to intervene to unblock it. Nothing in the loop's design re-tests the premise.
-
-**Second, and worse: the wait itself is a guess.** Writing the match pattern means predicting the exact text a worker will emit on success. That prediction is frequently wrong, and when it is wrong the supervisor burns the full timeout on something that already happened or will never happen. A pattern matched against a live terminal is worse still: panes redraw, scrollback rolls, and a substring from unrelated output can fire the condition early.
-
-And while the turn is held, the supervisor is deaf. It cannot answer the user, cannot react to a second worker, cannot notice that something else broke.
-
-Crons are different. A recurring cron fires on its schedule regardless of the worker's state. Each fire re-runs the supervisor's logic against current truth: "is the worker really doing X? if not, why? what should I do now?" Wrong assumptions surface within one interval instead of festering for a full timeout. Crons also produce a visible audit trail — each fire is a turn in the conversation — so the user can see the supervisor still reasoning rather than silently waiting.
-
-**The correct shape is always the same:** take a snapshot, read it, report what is true now, end the turn. If the thing you wanted has not happened yet, the next heartbeat gets it. A worker finishing thirty seconds after your turn ends costs one heartbeat interval. A wrong wait costs the whole timeout and the user's attention.
-
-Do not accept "but I want the result in *this* turn" as a reason. That impatience is precisely what produces the wrong-premise wait.
-
-**Allowed waiting (not supervision-related):**
-- Watching log files for arbitrary error patterns during a debugging session.
-- Streaming events from a one-off external process the supervisor itself launched (not a worker).
-- Tailing a CI run or remote API to surface state changes the harness can't notify on.
-- A foreground command the supervisor itself runs for its own work, where the wait is the command's own runtime rather than a poll for someone else's state.
-
-**Disallowed (let the heartbeat handle it):**
-- "Wake me when the worker finishes."
-- "Wake me when the worker's context drops below N."
-- "Wake me when the worker writes file X."
-- "Wait until the worker's test run prints its result."
-- Any condition whose truth depends on the worker doing what the supervisor asked.
-
-If a heartbeat is too coarse-grained for the work — e.g., a 2-minute interval for an action that completes in 20 seconds — accept the coarse grain. The bias is toward periodic re-examination of premises, not toward silent waiting on assumed truths.
+`supervisr events` streams authoritative Herdr status transitions for agents in
+scope (`EVENT alice blocked`, `EVENT bob done`, `EVENT carol gone`). Where the
+host supports background event notifications, use it to prompt earlier
+reassessment between regular checks. Keep the harness's regular continuation
+mechanism as a backstop for missed events, hangs, or work that stalls without a
+status transition. Start the stream against already-running workers; an empty
+scope followed by a fast dispatch can miss early transitions. Do not run the
+stream as a foreground wait that prevents normal supervision.
 
 ## Self-disclosure rule
 
@@ -323,6 +314,10 @@ These principles are universal across worker kinds and report surfaces. Worker-s
 This applies to **every supervised agent kind**: Pi, Claude Code, Codex, OpenCode, and any other agent running inside a CLI or TUI.
 
 A model cannot invoke its own host application's slash commands through natural-language output or tool calls. Telling an agent “run `/compact`,” “compact yourself,” or “use `/compact` at the next breakpoint” fundamentally does not work. A message containing `/compact` plus any other text is still an ordinary prompt; the leading slash does not make a command embedded in prose executable.
+
+A native tool can separately expose an equivalent capability. Use the procedure
+in your harness's heartbeat file for activating your own continuation; sending
+a slash command as conversation text does not execute it in your own TUI.
 
 Compaction happens only when the supervisor or operator submits the literal slash command in isolation as the complete TUI input:
 
@@ -434,6 +429,68 @@ Without these tags you can't reconstruct whose judgment drove each choice — an
 
 Use `supervisr note` for significant durable observations: decisions, blockers, corrections, approvals, worker completions and handoffs, phase transitions, context-management events, and interventions whose rationale should survive compaction or supervisor handoff. Do not write routine per-fire status updates; the conversation's cycle narratives already carry that pulse. The heartbeat merely reminds the supervisor to reassess—it does not replace this selective note-taking duty.
 
+## Supervision cycle
+
+1. Reassess the overall goal and current state; identify what needs attention now.
+2. Observe each relevant worker via `supervisr sweep`, then `supervisr watch` only what `sweep` flags. Use `supervisr detail` for one entry when needed.
+3. Interpret signals; distinguish worker completion from supervisor completion.
+4. Decide the next action: wait, nudge established work, correct, dispatch, review, transition, escalate, or conclude.
+5. If sending, `supervisr send` and confirm it landed (herdr's `--wait` effect-gate, or the next `sweep`). Use `supervisr note` for significant decisions/blockers/completions — not routine per-fire status.
+6. End with a short cycle narrative (below).
+7. Apply the lifecycle policy below. Use your harness's heartbeat procedure to
+   continue or stop. A worker completing changes step 4, not the overall stopping
+   condition.
+
+## Cycle reporting
+
+End each supervision cycle with a short reply that **narrates what the worker did over the cycle** (the `watch` delta since last fire). This is the user's primary view of progress and your own continuity record. Two readers: the **user** (following like a game — wants what just happened, not a state snapshot) and **you next fire** (your prior replies survive in context and tell you whether the worker has been idle one cycle or three, and what you've already nudged).
+
+### Three principles (also apply to notes and any observation log)
+
+**1. The worker is the subject. Your stance is punctuation.** Frame every sentence around what the worker did, not what you observed or decided. The supervisor's stance ("Holding.", "Nudged.", "Escalating.") is a one-word ending, not the framing. Avoid "I checked / status was / decided to."
+
+**2. No ritual fields.** `status: running, age: 0.5m, decision: wait` is invisible noise — the reader has to translate labels back into "what's going on?". Write narrative prose; status/age/decision show up implicitly or don't matter that cycle.
+
+**3. Lede first, detail second.** Inverted pyramid: the first sentence carries the news, framed so the reader cares. A reader who stops after sentence one still knows what happened.
+
+### Style
+
+- **Action verbs with concrete objects.** "Closed `repo-orientation-docs` clean (commit 24a196c)" beats "made progress." File names, commit hashes, defect slugs, sizes.
+- **Chain causally.** "Read X, found Y, therefore filed Z" reads as a story; lists of operations don't.
+- **One or two anchoring details** dropped in as texture make the reader feel present.
+- **Soft forward inference** where the last action obviously sets up the next ("likely about to file or close"). Past tense for what happened, soft prediction for trajectory; don't overcommit.
+- **Length tuned to the cycle** — 3–4 sentences if a lot happened, half a sentence if nothing did. Don't pad an empty cycle.
+
+### Examples
+
+**Good (cycle narrative, lede first):**
+
+> The errors leaf produced the first behavioral signal of the lap — a p2 + p3 that go past the prior reviewer's same-area finding. The p2 (commit 6836276) isn't just "add the missing code"; the slug suggests the error-code classification itself needs rework. Worker then opened `logging`, read spec + first two test files, mid-investigation. Holding.
+
+> Worker has been idle 3 fires since closing the auth slice. No new commits, no nudges yet. Likely waiting on direction — sending "Continue with the migration slice next." Nudged.
+
+> Worker finished the final fixes, reviewer accepted them, and required validation passed. The task and handoff are complete. Concluding supervision.
+
+**Bad:**
+
+> Worker is mid-test-run on slice 1.4; turn-state busy, recent commits look correct. Waiting.
+> *(Snapshot, not narrative — what did the worker DO this cycle?)*
+
+> status: running, age: 0.5m, decision: wait
+> *(Field dump; forces the reader to translate.)*
+
+> I checked the worker and saw it was reading specs. I decided to wait.
+> *(Subject is the supervisor; trivial detail dressed as decision.)*
+
+For cycle-spanning observations (decisions, interventions, blockers, milestones), also `supervisr note <name> "…" --tag supervisor` — same three principles, and it survives compaction.
+
+## Supervisor context recovery
+
+After your own context compacts, follow any continuation-state recovery step in
+your harness's heartbeat file. The `supervisr` cursors are unaffected. Run
+`supervisr sweep` to recover the current agent scope, then `supervisr watch` for
+each relevant worker's unread entries. Do not re-read history to get oriented.
+
 ## Worker completion and supervisor teardown
 
 A worker's current assignment is **complete** when:
@@ -452,7 +509,29 @@ Tear down the supervisor heartbeat only when one of these is definitively true:
 2. **Further progress definitively requires user input.** State the exact question, blocker, or handoff before stopping. No worker or supervisor action can advance the assignment until the user acts, so further heartbeats would only poll for that action. Examples include a ready PR awaiting owner review or merge, a requested manual test, missing credentials or access, a consequential product decision, or an escalated blocking issue that requires the user's input. This is a stop condition only when no other agent-owned work can proceed.
 3. **The user explicitly told the supervisor to stop.**
 
-A worker, review, task, slice, or phase completing is not by itself a heartbeat teardown condition. Neither is a temporary wait for another agent, process, build, test, or review. If the user later supplies the required input or resumes the assignment, create the canonical heartbeat again.
+Use the selected heartbeat file to apply these decisions with the harness's
+native continuation controls. An escalation leaves the task incomplete: report
+what remains unfinished, the obstacle, and exactly what input or intervention
+is needed, then await further instructions.
+
+Examples of external blockers include:
+
+- Authentication failure prevents further worker or reviewer inference, and the
+  agents cannot restore access or advance other task work. Ask the user to
+  restore authentication.
+- A fundamental design or architectural question requires a designer's or
+  architect's ruling, with no other task work able to advance. Escalate the
+  question and explain the decision needed.
+- A missing API key or credential prevents implementation or required testing,
+  and the agents cannot obtain it or advance other task work. State which
+  credential or access the user must provide.
+
+These are examples, not an exhaustive list. The criterion is a verified obstacle
+that agents cannot resolve and that prevents further task progress without
+external intervention. An agent-fixable issue or a user message, correction,
+status question, or change of direction does not itself satisfy that criterion.
+
+A worker, review, task, slice, or phase completing is not by itself a heartbeat teardown condition. Neither is a temporary wait for another agent, process, build, test, or review. If the user later supplies the required input or resumes the assignment, resume continuation using your harness's heartbeat procedure.
 
 ## Stepping away — herdr persists; there is no pause/resume dance
 

@@ -30,7 +30,13 @@ If you only want the cumulative-across-turns count it is `info.total_token_usage
 
 ## 5. `/compact`
 
-Codex compaction, like Claude's, is a runtime operation with no persisted entry — the same `core.md` procedure and the same "do not re-send to check" caution apply. Codex may also auto-compact near its window limit; prefer compacting opportunistically at a breakpoint before a forced mid-task compact truncates state.
+Codex can persist `event_msg.context_compacted` and `compacted` entries;
+`supervisr watch` renders both as compaction markers. Context usage remains unknown
+after a marker until a fresh token count arrives. Use the isolated `/compact`
+submission and orientation procedure in `core.md`, checking live readiness before
+sending orientation. Never re-send `/compact` to test completion. Codex may also
+auto-compact near its window limit; use the reported window for the active model
+when deciding whether an idle breakpoint warrants compaction.
 
 ## 6. Quirks
 
@@ -42,6 +48,17 @@ Codex compaction, like Claude's, is a runtime operation with no persisted entry 
 ## 7. Done signals
 
 - `event_msg.task_complete` for the active turn; final assistant `response_item.message`; `supervisr status` `turn=idle` and herdr `done`/`idle`.
+- Assistant messages with `phase: commentary` are progress within an active turn.
+  They are not completion signals; `supervisr` keeps the transcript verdict busy.
+
+## Reviewer assignments
+
+Launch a reviewer with the same `--kind codex` transport and give it the review
+target and scope explicitly. The role comes from its assignment; there is no
+separate reviewer agent kind. State whether it should only report findings or may
+also edit files. A review-only assignment does not change dispatch's `--yolo`
+permission defaults. The reviewer ends its turn with findings and validation
+limits; the supervisor relays findings and directs implementation.
 
 ## 8. Stepping away / resume
 

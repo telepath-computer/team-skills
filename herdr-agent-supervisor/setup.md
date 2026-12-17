@@ -115,7 +115,15 @@ their next launch. Codex and pi publish their window in-band (Codex per turn in
 the rollout, pi via its model registry), so they need no sidecar. Only Claude
 has this gap.
 
-## 4. Verify
+## 4. Supervisor continuation setup
+
+Select the required heartbeat file for your own supervisor harness as directed
+by `SKILL.md`. It contains that harness's prerequisites and activation procedure.
+Native Codex Goal mode requires no heartbeat-hook installation. If the user
+explicitly chooses the optional Codex Stop-hook scheduler, its installation and
+trust instructions are in [the optional reference](heartbeats/codex-stop-hook.md).
+
+## 5. Verify
 
 ```bash
 supervisr doctor

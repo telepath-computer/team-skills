@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Opt-in Codex heartbeats delivered by an asynchronous Stop hook."""
+
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+
+PROMPT = "Heartbeat: perform your supervision duties if applicable in this moment."
+HOOK_TIMEOUT = 86400
+QUEUE_TIMEOUT = 30
+
+
+def root():
+    if os.environ.get("CODEX_HEARTBEAT_STATE_ROOT"):
+        return Path(os.environ["CODEX_HEARTBEAT_STATE_ROOT"])
+    base = Path(os.environ.get("SUPERVISR_STATE_ROOT") or
+                Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "supervisr")
+    return base / "codex-heartbeats"
+
+
+def session_id(value):
+    return str(uuid.UUID(value))
+
+
+@contextmanager
+def record(sid):
+    directory = root()
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (directory / f"{sid}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = directory / f"{sid}.json"
+        data = json.loads(path.read_text()) if path.exists() else None
+        yield path, data
+
+
+def save(path, data):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(data, indent=2) + "\n")
+    temporary.replace(path)
+
+
+def start(sid, interval):
+    if not math.isfinite(interval) or not 0 < interval < HOOK_TIMEOUT - QUEUE_TIMEOUT:
+        raise ValueError(f"interval must be positive and less than {HOOK_TIMEOUT - QUEUE_TIMEOUT} seconds")
+    with record(sid) as (path, data):
+        if data is None or data["interval"] != interval:
+            data = {"session_id": sid, "interval": interval, "last_scheduled_at": None,
+                    "pending": None}
+            save(path, data)
+    return data
+
+
+def stop(sid):
+    with record(sid) as (path, _):
+        path.unlink(missing_ok=True)
+
+
+def hook(event):
+    if event.get("hook_event_name") != "Stop":
+        return
+    sid = session_id(event["session_id"])
+    # Ordinary worker sessions do not create any heartbeat state.
+    if not (root() / f"{sid}.json").exists():
+        return
+    with record(sid) as (path, data):
+        if data is None:
+            return
+        now = time.time()
+        interval = data["interval"]
+        last = data["last_scheduled_at"]
+        if last is not None and now - last < interval:
+            return
+        token = str(uuid.uuid4())
+        data.update(last_scheduled_at=now, pending=token)
+        save(path, data)
+
+    time.sleep(interval)
+
+    # Holding the lock through submission makes stop wait for an in-flight send.
+    # After stop returns, a sleeping hook cannot send its invalidated message.
+    with record(sid) as (path, data):
+        if data is None or data.get("pending") != token:
+            return
+        try:
+            result = subprocess.run(
+                ["codex", "queue", "--thread", sid, "--message", PROMPT],
+                capture_output=True, text=True, timeout=QUEUE_TIMEOUT,
+            )
+            data["last_result"] = (result.stdout + result.stderr).strip()[-2000:]
+            data["last_exit_code"] = result.returncode
+            if result.returncode == 0:
+                data["last_queued_at"] = time.time()
+        except (OSError, subprocess.TimeoutExpired) as error:
+            data["last_result"] = str(error)
+            data["last_exit_code"] = -1
+        data["pending"] = None
+        save(path, data)
+        if data["last_exit_code"] != 0:
+            print(f"codex-heartbeat: {data['last_result']}", file=sys.stderr)
+
+
+def install():
+    home = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
+    path = home / "hooks.json"
+    home.mkdir(parents=True, exist_ok=True)
+    data = json.loads(path.read_text()) if path.exists() else {}
+    command = shlex.join([sys.executable, str(Path(__file__).resolve()), "hook"])
+    groups = data.setdefault("hooks", {}).setdefault("Stop", [])
+    handler = {"type": "command", "command": command, "async": True,
+               "timeout": HOOK_TIMEOUT}
+    for group in groups:
+        if handler in group.get("hooks", []):
+            return f"Already installed in {path}"
+    if path.exists():
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        shutil.copy2(path, path.with_name(f"hooks.json.backup-{stamp}"))
+    groups.append({"hooks": [handler]})
+    save(path, data)
+    return f"Installed in {path}. Review and trust the hook in Codex /hooks."
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("start", "stop", "status"):
+        sub = commands.add_parser(name)
+        sub.add_argument("session_id", nargs="?", default=os.environ.get("CODEX_THREAD_ID"))
+        if name == "start":
+            sub.add_argument("--interval", type=float, default=180, help="delay in seconds (default: 180)")
+    commands.add_parser("list")
+    commands.add_parser("install", help="add the global opt-in Stop hook, preserving other hooks")
+    commands.add_parser("hook", help="consume a Stop hook event on stdin (used by Codex)")
+    args = parser.parse_args()
+    try:
+        if args.command == "hook":
+            hook(json.load(sys.stdin))
+        elif args.command == "install":
+            print(install())
+        elif args.command == "list":
+            print(json.dumps([json.loads(p.read_text()) for p in sorted(root().glob("*.json"))], indent=2))
+        else:
+            if not args.session_id:
+                parser.error("provide a session ID or set CODEX_THREAD_ID")
+            sid = session_id(args.session_id)
+            if args.command == "start":
+                print(json.dumps(start(sid, args.interval), indent=2))
+            elif args.command == "stop":
+                stop(sid)
+                print(f"Heartbeat disabled for {sid}; pending delays invalidated.")
+            else:
+                path = root() / f"{sid}.json"
+                print(path.read_text() if path.exists() else f"Heartbeat disabled for {sid}.")
+    except (ValueError, OSError, KeyError) as error:
+        print(f"codex-heartbeat: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

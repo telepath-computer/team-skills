@@ -26,14 +26,18 @@ Read both, in full, before running any `supervisr` command:
      taxonomy, verification ladder, reporting principles, `/compact` rule,
      compaction orientation, completion/teardown). supervisr changes the transport,
      not the stance.
-   - `./heartbeat.md` — scheduling the supervisor loop (cron/loop cadence, the
-     `supervisr events` accelerator) and the full cycle-reporting discipline.
+   - **Exactly one heartbeat file, selected by the harness running YOU, the
+     supervisor:** `./heartbeats/codex.md` for Codex,
+     `./heartbeats/claude.md` for Claude Code, or `./heartbeats/pi.md` for Pi.
+     Read that file in full before beginning supervision, including its activation
+     procedure. Do not select by the workers' harnesses or read the other heartbeat
+     files unless changing supervisor harness or explicitly inspecting the skill.
    - `./workers.md` and the per-kind `./workers/<kind>.md` for each kind you will
      supervise (Claude / Codex / Pi) — the per-kind quirks and, importantly, the
      **context-window handling that differs by model and decides when you compact**.
 
 supervisr is the third layer: **herdr** (control the terminals and agents) →
-**this skill's `core.md` + `heartbeat.md` + `workers/`** (how to be a supervisor) →
+**this skill's `core.md` + the selected `heartbeats/` file + `workers/`** (how to be a supervisor) →
 **supervisr** (the token-efficient, transcript-aware toolset that joins the two).
 Skipping either lower layer means you will drive the tool without knowing the
 substrate or the role.
@@ -65,7 +69,9 @@ kind (this is how herdr learns session ids — mandatory), then
 
 ## The rule that keeps you efficient
 
-**Every command you run while supervising is a `supervisr` command.** Raw `herdr`
+**Worker observation and control use `supervisr` commands.** The supervisor's own
+continuation uses Codex Goal mode or the scheduler as described in
+the selected heartbeat file. Raw `herdr`
 is for one-time topology only (`workspace`, `tab`, `pane split`, `worktree`,
 `integration install`). The reason: herdr's `agent read` re-sends the whole
 screen (80–1000 lines, no delta) and `agent prompt` / `agent wait` have sharp
@@ -121,22 +127,18 @@ but the transcript has a pending tool call, or working but the transcript has
 been quiet for minutes. That disagreement is the cue to `supervisr screen` and
 look, exactly as core.md warns a mechanical verdict is a cue, not a conclusion.
 
-## Heartbeat and events
+## Continuation and authority
 
-One global recurring self-nudge, torn down only at a `core.md` steady-state
-no-action condition. The scheduling mechanics (cron/loop by harness, the 2-min
-cache-window cadence, don't-ramp, the `pi-loop` `maxFires` override) and the full
-cycle-reporting discipline are in **`heartbeat.md`** — read it. In brief: use your
-harness's scheduler (`CronCreate` for Claude, `LoopCreate` for Pi) with the
-canonical prompt at a fixed ~2-minute cadence.
+`core.md` owns shared supervision policy, lifecycle decisions, observation, and
+cycle reporting. The selected `heartbeats/` file implements those decisions with
+your supervisor harness's activation, timing, stopping, and recovery controls.
+Worker-specific behavior belongs in `workers.md` and the selected `workers/` files.
+These are complementary scopes, not competing versions of the same rules.
 
-herdr adds one genuinely new, non-anti-pattern tool: **`supervisr events`**, which
-streams one line per status transition of the agents in scope from herdr's event
-hub (`EVENT alice blocked`). Unlike a `Monitor` that polls for a guessed text
-pattern, it fires on herdr's authoritative state, so it is not a wrong-premise
-trap. Run it under a background Monitor as an *accelerator* between heartbeats,
-with the recurring heartbeat as the backstop; park it on already-running workers.
-Details in `heartbeat.md`.
+Read and activate your harness's continuation procedure when assigned supervision.
+For setup-only workflows, read it during setup but wait for delegation before
+activation. Loading the skill for inspection or editing does not start supervision.
+Shared event-notification guidance is in `core.md`.
 
 ## Dispatch
 
