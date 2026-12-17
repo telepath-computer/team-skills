@@ -47,6 +47,15 @@ DEFAULT_MODEL = {
     "pi": "openai-codex/gpt-5.6-sol",   # reasoning level appended as :<effort>
 }
 
+# Startup dialogs supervisr answers itself, each a two-choice menu read from the screen:
+# (the option to choose, the option it must never confirm by mistake, needs --trust-folder).
+STARTUP_CHOICES = [
+    ("Yes, I trust this folder", "No, exit", True),   # Claude: trust a folder
+    ("Yes, add it", "No, exit", True),                # Claude: a resumed session in a folder it has not worked in
+    # Claude's one-time offer to make auto mode the default; keep the user's bypass default.
+    ("No, keep bypass permissions", "Yes, set auto mode as my default permission mode", False),
+]
+
 # Default age cutoff for `prune`, which only ever runs when a supervisor types it.
 # Generous because a session can be resumed by id long after its terminal is gone.
 PRUNE_AFTER_DAYS = 30
@@ -740,36 +749,41 @@ class Supervisr:
         return 0
 
     @staticmethod
-    def _claude_trust_selection(text: str) -> Optional[Tuple[int, int]]:
-        """Return affirmative and selected rows only for a recognized two-choice dialog."""
+    def _menu_selection(text: str, want: str, other: str) -> Optional[Tuple[int, int]]:
+        """For a two-choice menu showing exactly `want` and `other`, the row of `want` and
+        the selected row; None if the screen does not show that menu with one selection."""
         text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
         options = []
         for line in text.splitlines():
-            match = re.fullmatch(
-                r"\s*([❯>›])?\s*(?:[12][.)]\s*)?(Yes, I trust this folder|No, exit)\s*",
-                line, re.IGNORECASE)
+            match = re.fullmatch(r"\s*([❯>›])?\s*(?:[12][.)]\s*)?(" + re.escape(want) + "|" + re.escape(other)
+                                 + r")\s*", line, re.IGNORECASE)
             if match:
                 options.append((match.group(2).lower(), bool(match.group(1))))
-        if len(options) != 2 or {label for label, _ in options} != {
-                "yes, i trust this folder", "no, exit"}:
+        if len(options) != 2 or {label for label, _ in options} != {want.lower(), other.lower()}:
             return None
         selected = [i for i, (_, marked) in enumerate(options) if marked]
         if len(selected) != 1:
             return None
-        yes = next(i for i, (label, _) in enumerate(options) if label.startswith("yes,"))
-        return yes, selected[0]
+        return next(i for i, (label, _) in enumerate(options) if label == want.lower()), selected[0]
 
-    def _accept_claude_trust(self, pane_id: str) -> bool:
-        """Select "Yes, I trust this folder" and press Enter — Enter only once the screen
-        shows Yes selected, so a dropped or late key can never confirm "No, exit".
+    @classmethod
+    def _startup_dialog(cls, text: str) -> Optional[Tuple[str, str, str, bool]]:
+        """The known startup dialog on this screen, if any: (kind, want, other, needs --trust-folder)."""
+        for want, other, needs_trust in STARTUP_CHOICES:
+            if cls._menu_selection(text, want, other):
+                return ("choice", want, other, needs_trust)
+        if "Update available" in text and "Update now" in text and "Skip" in text:
+            return ("codex-update", "", "", False)
+        return None
 
-        Claude reports "blocked: trust this folder" before it has drawn the options,
-        and ignores keys for a moment after drawing them, so the screen is read until
-        the options show, and a key that did not move the selection is pressed again."""
+    def _choose(self, pane_id: str, want: str, other: str) -> bool:
+        """Select `want` and press Enter — Enter only once the screen shows `want` selected,
+        so a dropped or late key can never confirm `other`. Agents ignore keys for a moment
+        after drawing a menu, so a key that did not move the selection is pressed again."""
         def read() -> Optional[Tuple[int, int]]:
-            return self._claude_trust_selection(self.client.agent_read(pane_id, 60).get("text", ""))
+            return self._menu_selection(self.client.agent_read(pane_id, 60).get("text", ""), want, other)
 
-        def on_yes() -> Optional[Tuple[int, int]]:
+        def on_want() -> Optional[Tuple[int, int]]:
             sel = read()
             return sel if sel and sel[0] == sel[1] else None
 
@@ -777,53 +791,60 @@ class Supervisr:
         for _ in range(3):
             if selection is None:
                 return False
-            yes, selected = selection
-            if yes == selected:
+            target, selected = selection
+            if target == selected:
                 self.client.keys(pane_id, ["enter"])
                 return True
-            self.client.keys(pane_id, ["down" if yes > selected else "up"])
-            selection = wait_for(on_yes, 3.0, 0.3) or read()
+            self.client.keys(pane_id, ["down" if target > selected else "up"])
+            selection = wait_for(on_want, 3.0, 0.3) or read()
         return False
 
     def _await_ready(self, name: str, pane_id: str, timeout_s: float, *, trust_folder: bool) -> Optional[Dict[str, Any]]:
-        """Wait until the new agent has stopped working on its startup, then deal with
-        a startup trust dialog if there is one. Claude preselects "No, exit" in some
-        modes, so the selection is read from the screen before Enter is pressed."""
-        for _ in range(4):
-            res = self.client.wait_stopped(pane_id, timeout_s)
-            if res.get("reason") == "timeout":
-                print(f"{name}: still starting after {timeout_s:.0f}s; inspect with `supervisr screen {name}`")
-                return None
+        """Wait until the new agent can take input, answering the startup dialogs supervisr
+        knows (STARTUP_CHOICES, and Codex's update offer, which is always skipped). Claude
+        and Codex report some of these as blocked and some not at all, so the screen is read
+        whenever the agent is not working and not ready."""
+        deadline = time.time() + timeout_s
+        answered = 0
+        while time.time() < deadline:
             agent = self.client.agent_get(pane_id)
-            if agent.get("agent_status") == "exited":
+            status = agent.get("agent_status")
+            if status == "exited":
                 print(f"{name}: the program ended during startup; see `hc read {pane_id}`")
                 return None
-            if agent.get("agent_status") != "blocked":
+            if status in {"idle", "done"}:
                 return agent
-            evidence = (self.blocked_evidence(agent, full=True) or "").lower()
-            is_trust = any(m in evidence for m in (
-                "trust this folder", "quick safety check", "trust_prompt",  # claude
-                "do you trust the contents", "trust the directory",         # codex
-            ))
-            if is_trust and trust_folder:
-                print(f"{name}: accepting the folder/directory-trust dialog (--trust-folder)")
-                if agent.get("agent") == "claude":
-                    if not self._accept_claude_trust(pane_id):
-                        print(f"{name}: could not verify Claude's affirmative trust selection; "
-                              f"inspect with `supervisr screen {name}`")
-                        return None
-                else:
-                    self.client.keys(pane_id, ["enter"])
-                time.sleep(1.0)
+            if status == "working":
+                self.client.wait_stopped(pane_id, max(1, min(10, deadline - time.time())))
                 continue
-            if is_trust:
-                print(f"{name}: BLOCKED on a folder/directory-trust dialog for this folder.\n"
+            dialog = self._startup_dialog(self.client.agent_read(pane_id, 60).get("text", ""))
+            if dialog is None:
+                if status in {"blocked", "error"}:
+                    print(f"{name}: {status.upper()} at startup — "
+                          f"{self.blocked_evidence(agent) or 'see supervisr screen ' + name}")
+                    return None
+                time.sleep(1.0)  # not reporting yet: still drawing its first screen
+                continue
+            if answered >= 6:
+                break
+            answered += 1
+            kind, want, other, needs_trust = dialog
+            if kind == "codex-update":
+                print(f"{name}: skipping Codex's update offer (starting an agent never installs anything)")
+                self.client.keys(pane_id, ["esc"])
+            elif needs_trust and not trust_folder:
+                print(f"{name}: BLOCKED on a folder-trust dialog for this folder.\n"
                       f"  select the affirmative option before Enter, or pass --trust-folder.\n"
                       f"  inspect: supervisr screen {name}")
                 return None
-            print(f"{name}: BLOCKED at startup — {self.blocked_evidence(agent) or 'see supervisr screen ' + name}")
-            return None
-        print(f"{name}: still blocked after handling startup dialogs; inspect with `supervisr screen {name}`")
+            else:
+                print(f"{name}: answering \"{want}\"" + (" (--trust-folder)" if needs_trust else ""))
+                if not self._choose(pane_id, want, other):
+                    print(f"{name}: could not verify that \"{want}\" was selected; nothing confirmed. "
+                          f"Inspect with `supervisr screen {name}`")
+                    return None
+            time.sleep(1.0)
+        print(f"{name}: not ready after {timeout_s:.0f}s; inspect with `supervisr screen {name}`")
         return None
 
     def _make_worktree(self, branch: str, base: Optional[str], root: Optional[str]) -> str:

@@ -140,9 +140,13 @@ supervisr dispatch <name> --kind claude|codex|pi \
 ```
 
 One command: start the agent in a new herdr-core terminal with the launch
-defaults, label it as your worker, wait until it can take input (handling a
-folder-trust dialog with `--trust-folder`, reading the screen before pressing
-Enter), and optionally send the first prompt and wait for that turn to end.
+defaults, label it as your worker, wait until it can take input, and optionally
+send the first prompt and wait for that turn to end. While it waits it answers the
+startup prompts it knows, reading the screen before every Enter: Claude's
+folder-trust questions (only with `--trust-folder`; some preselect "No, exit"),
+Claude's one-time offer to make auto mode the default (always "No, keep bypass
+permissions"), and Codex's update offer (always skipped: starting an agent never
+installs anything). `resume` does the same.
 `--worktree` uses `git worktree add`, so one task can hold several checkouts.
 
 The new terminal is **your child**: the Herdr app shows it under yours. It keeps
