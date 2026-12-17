@@ -47,8 +47,8 @@ You must also be inside herdr, in the workspace that will hold the triad. If `HE
 Dispatch a worker and a reviewer into your workspace, **idle** (idle setup prompts only, per `herdr-agent-triad`). When the task wants an isolated checkout, let `dispatch` create the worktree:
 
 ```bash
-supervisr dispatch worker   --kind pi     --worktree thopter/<task-slug> --prompt "<worker idle prompt>"
-supervisr dispatch reviewer --kind claude                                 --prompt "<reviewer idle prompt>"
+supervisr dispatch worker   --kind claude --worktree thopter/<task-slug> --prompt "<worker idle prompt>"
+supervisr dispatch reviewer --kind codex                                  --prompt "<reviewer idle prompt>"
 ```
 
 `dispatch` creates/opens the worktree (`git worktree add` under `<repo>/../wt/<repo>/<slug>`), opens a tab for the agent, starts it with the deliberate defaults, waits for herdr to mark it interactive-ready (pass `--trust-folder` to accept the first-run trust dialog), sends the idle prompt, and reports the session id. The `herdr-agent-triad` skill is authoritative for the flags, defaults, naming rules, and the exact idle-prompt contents; follow it — you read it in full in Step 3.
