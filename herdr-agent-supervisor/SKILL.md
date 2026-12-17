@@ -80,8 +80,7 @@ to see the `hc` commands it runs.
 A filter over herdr-core's terminals, computed fresh each call. No registration.
 
 - **default:** the agents in your Herdr app space, plus the agents you started or
-  adopted and your child terminals (the app shows a child under its parent without
-  giving it a space), excluding your own terminal.
+  adopted and your child terminals wherever they are, excluding your own terminal.
 - `--owned` only agents you started or adopted · `--space ID` another space ·
   `--all` every agent herdr-core runs · `--include-self`.
 

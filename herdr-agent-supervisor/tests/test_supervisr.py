@@ -196,7 +196,7 @@ class ClaudeAdapterTests(unittest.TestCase):
 
 
 class PlacementTests(unittest.TestCase):
-    """dispatch and resume refuse to start an agent the Herdr app would not show."""
+    """dispatch and resume give every agent a space, so the Herdr app opens it as a tab."""
 
     def app(self, terminals, me="t1", space="s1", **argv):
         from unittest import mock
@@ -214,11 +214,11 @@ class PlacementTests(unittest.TestCase):
         s.client.terminal.side_effect = get
         return s
 
-    def test_child_of_a_shown_caller(self):
+    def test_child_goes_into_my_space_as_a_tab(self):
         s = self.app({"t1": {"address": "t1", "labels": {"herdr.space": "s1"}}})
         parent, labels = s._placement("claude", "w")
         self.assertEqual(parent, "t1")
-        self.assertNotIn("herdr.space", labels)
+        self.assertEqual(labels["herdr.space"], "s1")
         self.assertEqual(labels["supervisr.owner"], "t1")
 
     def test_no_parent_goes_into_my_space(self):
@@ -231,23 +231,29 @@ class PlacementTests(unittest.TestCase):
         s = self.app({}, me=None, space=None, no_parent=True)
         with self.assertRaises(SystemExit) as e:
             s._placement("claude", "w")
-        self.assertIn("would not show it", str(e.exception))
+        self.assertIn("would not give it a tab", str(e.exception))
 
     def test_outside_a_terminal_without_space_is_refused(self):
         s = self.app({}, me=None, space=None)
         with self.assertRaises(SystemExit):
             s._placement("claude", "w")
 
-    def test_parent_that_is_not_shown_is_refused(self):
-        s = self.app({"t5": {"address": "t5", "labels": {}, "parent": None}}, parent="t5")
+    def test_parent_in_no_space_is_refused(self):
+        s = self.app({"t5": {"address": "t5", "labels": {"where": "lotus / 1"}, "parent": None}}, parent="t5")
         with self.assertRaises(SystemExit) as e:
             s._placement("claude", "w")
-        self.assertIn("not shown in the Herdr app", str(e.exception))
+        self.assertIn("in no Herdr app space", str(e.exception))
 
-    def test_parent_shown_through_its_own_parent(self):
+    def test_other_parent_gives_its_space_not_mine(self):
+        s = self.app({"t5": {"address": "t5", "labels": {"herdr.space": "s5"}}}, parent="t5")
+        parent, labels = s._placement("claude", "w")
+        self.assertEqual((parent, labels["herdr.space"], labels["supervisr.owner"]), ("t5", "s5", "t5"))
+
+    def test_parent_without_a_space_label_gives_its_parents_space(self):
         s = self.app({"t5": {"address": "t5", "labels": {}, "parent": "t1"},
-                      "t1": {"address": "t1", "labels": {"where": "lotus / 1"}}}, parent="t5")
-        self.assertEqual(s._placement("claude", "w")[0], "t5")
+                      "t1": {"address": "t1", "labels": {"herdr.space": "s7"}}}, parent="t5")
+        self.assertEqual(s._placement("claude", "w"), ("t5", {"supervisr.kind": "claude",
+                                                             "supervisr.owner": "t5", "herdr.space": "s7"}))
 
     def test_explicit_space_always_places_it(self):
         s = self.app({"t5": {"address": "t5", "labels": {}}}, parent="t5")

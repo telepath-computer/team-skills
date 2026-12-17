@@ -352,7 +352,7 @@ class Client:
     def run(self, argv: List[str], *, cwd: str, name: str, labels: Dict[str, str],
             parent: Optional[str]) -> Dict[str, Any]:
         """Start an agent in a new terminal, in the background. With a parent it is that
-        terminal's child (shown under it in the app) but keeps running if the parent
+        terminal's child (listed under it in the app) but keeps running if the parent
         ends. herdr-core never types notes about it into the parent (--no-notify)."""
         args = ["run", "--json", "--bg", "--no-notify", "--name", name, "--cwd", cwd]
         for k, v in labels.items():
@@ -460,9 +460,8 @@ class Scope:
         return base
 
     def select(self, snapshot: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """The app shows a child terminal under its parent without giving it a space
-        label, so by default an agent is in scope if it is in the caller's space OR the
-        caller started, adopted or parents it."""
+        """By default an agent is in scope if it is in the caller's space OR the caller
+        started, adopted or parents it, wherever the app shows it."""
         me = self.ctx.pane_id
         if not (self.all or self.space or me):
             raise ScopeError("no scope: this is not running in a herdr-core terminal.\n"
