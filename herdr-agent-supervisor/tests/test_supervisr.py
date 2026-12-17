@@ -10,6 +10,7 @@ against a synthetic transcript.
 import argparse
 import contextlib
 import io
+import importlib
 import json
 import os
 import sys
@@ -26,6 +27,9 @@ _TMP = tempfile.mkdtemp(prefix="supervisr-test-")
 os.environ["SUPERVISR_STATE_ROOT"] = _TMP
 
 from supervisrlib import state  # noqa: E402
+# Discovery may have imported state from another test module before our sandbox.
+importlib.reload(state)
+state.ensure_dirs()
 from supervisrlib.adapters import Source  # noqa: E402
 from supervisrlib.adapters import claude as claude_ad  # noqa: E402
 from supervisrlib.adapters import codex as codex_ad  # noqa: E402

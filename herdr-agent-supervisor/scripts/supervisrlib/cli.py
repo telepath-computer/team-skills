@@ -734,6 +734,40 @@ class Supervisr:
         print(f"next: supervisr sweep · supervisr watch {a.name}")
         return 0
 
+    @staticmethod
+    def _claude_trust_selection(text: str) -> Optional[Tuple[int, int]]:
+        """Return affirmative and selected rows only for a recognized two-choice dialog."""
+        text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+        options = []
+        for line in text.splitlines():
+            match = re.fullmatch(
+                r"\s*([❯>›])?\s*(?:[12][.)]\s*)?(Yes, I trust this folder|No, exit)\s*",
+                line, re.IGNORECASE)
+            if match:
+                options.append((match.group(2).lower(), bool(match.group(1))))
+        if len(options) != 2 or {label for label, _ in options} != {
+                "yes, i trust this folder", "no, exit"}:
+            return None
+        selected = [i for i, (_, marked) in enumerate(options) if marked]
+        if len(selected) != 1:
+            return None
+        yes = next(i for i, (label, _) in enumerate(options) if label.startswith("yes,"))
+        return yes, selected[0]
+
+    def _accept_claude_trust(self, pane_id: str) -> bool:
+        selection = self._claude_trust_selection(self.client.agent_read(pane_id, 60).get("text", ""))
+        if selection is None:
+            return False
+        yes, selected = selection
+        if yes != selected:
+            self.client.agent_send_keys(pane_id, ["down" if yes > selected else "up"])
+            time.sleep(0.2)
+            selection = self._claude_trust_selection(self.client.agent_read(pane_id, 60).get("text", ""))
+            if selection is None or selection[0] != selection[1]:
+                return False
+        self.client.agent_send_keys(pane_id, ["enter"])
+        return True
+
     def _await_ready(self, name: str, pane_id: str, timeout_s: float, *, trust_folder: bool) -> Optional[Dict[str, Any]]:
         """Wait — via herdr — until the new agent can take input.
 
@@ -758,12 +792,18 @@ class Supervisr:
                 ))
                 if is_trust and trust_folder:
                     print(f"{name}: accepting the folder/directory-trust dialog (--trust-folder)")
-                    self.client.agent_send_keys(pane_id, ["enter"])
+                    if agent.get("agent") == "claude":
+                        if not self._accept_claude_trust(pane_id):
+                            print(f"{name}: could not verify Claude's affirmative trust selection; "
+                                  f"inspect with `supervisr screen {name}`")
+                            return None
+                    else:
+                        self.client.agent_send_keys(pane_id, ["enter"])
                     time.sleep(1.0)
                     continue
                 if is_trust:
                     print(f"{name}: BLOCKED on a folder/directory-trust dialog for this cwd.\n"
-                          f"  accept:  supervisr answer {name} enter     (or pass --trust-folder to dispatch)\n"
+                          f"  select the affirmative option before Enter, or pass --trust-folder to dispatch.\n"
                           f"  inspect: supervisr screen {name}")
                     return None
                 print(f"{name}: BLOCKED at startup — {evidence or 'see supervisr screen ' + name}")
@@ -775,9 +815,9 @@ class Supervisr:
             if not ready:
                 print(f"{name}: herdr has not marked the pane interactive-ready; "
                       f"the first prompt may need a retry. Inspect `supervisr screen {name}`.")
+                return None
             return self.client.agent_get(pane_id)
         print(f"{name}: still blocked after handling startup dialogs; inspect with `supervisr screen {name}`")
-        return None
         return None
 
     def _make_worktree(self, branch: str, base: Optional[str], root: Optional[str]) -> str:

@@ -13,6 +13,8 @@ from unittest.mock import Mock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
+# Initialize state in isolation before importing modules that cache its paths.
+os.environ["SUPERVISR_STATE_ROOT"] = tempfile.mkdtemp(prefix="supervisr-tests-")
 from supervisrlib import state
 from supervisrlib.names import NAME_POOL, next_name
 from supervisrlib.cli import Supervisr
