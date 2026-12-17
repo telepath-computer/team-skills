@@ -20,6 +20,13 @@ Keep the returned id for teardown. Each fire runs core's supervision cycle;
 report the cycle and end the turn. The recurring timer supplies the next turn,
 so there is no per-turn re-arm step. Do not hold the turn open waiting on workers.
 
+To react sooner than the next heartbeat when a worker finishes or blocks, run
+`supervisr wait <name> --timeout <seconds>` or `supervisr events` with the Bash
+tool's background mode (`run_in_background: true`). It returns at once, the user
+can keep talking to you, and you are notified with the command's output when it
+exits; handle that notification as a supervision cycle. Never run
+`supervisr wait` in the foreground: it blocks the conversation until it returns.
+
 ## Cadence
 
 Default to every two minutes (`*/2 * * * *`). Pick the cadence at kickoff and

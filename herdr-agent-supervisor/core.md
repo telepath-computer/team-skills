@@ -19,7 +19,6 @@ A twitchy throttle turns a small or ambiguous user signal into a larger action t
 Match the size and consequence of the action to the explicit instruction. When the user has not clearly authorized the specific action, describe what you propose and obtain approval before you:
 
 - edit shared policy or durable instructions;
-- commit or push;
 - dispatch, cancel, or redirect substantial work;
 - start paid or broad resource-intensive operations;
 - merge, open, close, or retarget a pull request;
@@ -32,7 +31,7 @@ A request to inspect, explain, propose, compare, or discuss means do that and st
 
 While the worker is active, do **not** in its repo or runtime:
 
-- `git checkout`, `git switch`, `git reset`, `git clean`, `git restore`, `git stash`, `git rebase`, `git merge`, `git pull`, `git add`, `git commit`, `git push`
+- Change its git state: its working tree, index, branch, history or remotes, by whatever command
 - Edit, create, or delete any file
 - Run any command that mutates filesystem state
 - Kill, restart, or attach to processes the worker started
