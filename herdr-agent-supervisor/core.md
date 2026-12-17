@@ -319,6 +319,8 @@ A native tool can separately expose an equivalent capability. Use the procedure
 in your harness's heartbeat file for activating your own continuation; sending
 a slash command as conversation text does not execute it in your own TUI.
 
+**Compact an agent when it goes idle, not when it is next needed.** When a worker or reviewer finishes an assignment with its context past the threshold in its per-kind file, compact it in that same supervision cycle, while nothing is waiting on it. Compaction takes minutes. Left until the next assignment arrives, it sits in front of that assignment and everything waits on it; done at the moment the agent goes idle, it costs nothing. An idle reviewer is as much a candidate as a worker.
+
 Compaction happens only when the supervisor or operator submits the literal slash command in isolation as the complete TUI input:
 
 ```text
@@ -331,7 +333,7 @@ For a tmux-backed worker, the standard supervisor action is:
 supervisr send <id> "/compact"
 ```
 
-The `/compact` submission itself must contain no prefix, suffix, explanation, or follow-up instruction. Wait until the worker is idle before sending it; a busy agent may route the slash command into a steering queue as ordinary text instead of executing a TUI command. Immediately afterward, in the same supervisor turn, send the separate post-compaction orientation message: while compaction is running, the harness safely queues it as steering for delivery after compaction. Verify through the live channel that compaction actually started and that the orientation is queued. On subsequent heartbeats, verify that compaction finished and that the orientation was delivered; do not re-send `/compact` to test completion.
+The `/compact` submission itself must contain no prefix, suffix, explanation, or follow-up instruction. Wait until the worker is idle before sending it; a busy agent may route the slash command into a steering queue as ordinary text instead of executing a TUI command. Then confirm through the live channel (`supervisr screen`) that the compaction indicator is showing, and only then send the separate post-compaction orientation message, still in the same supervisor turn: once compaction is running, the harness safely queues it for delivery afterwards. Do not send the two back to back. A second send that arrives before the first has been submitted is appended to the same input line; the agent receives `/compactOrientation…` as one unknown command or one ordinary prompt, no compaction happens, and nothing reports the failure. Verify through the live channel that the orientation is queued. On subsequent heartbeats, verify that compaction finished and that the orientation was delivered; do not re-send `/compact` to test completion.
 
 **Anti-pattern:** asking the agent to self-compact and treating its acknowledgement, an idle turn, or a statement that it reached a breakpoint as evidence that compaction happened. None of those execute the host command. The supervisor must issue and verify the isolated slash command itself.
 
