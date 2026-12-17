@@ -19,7 +19,7 @@ The supervisor coordinates both. The worker and reviewer are not told about each
 
 ## Required dependency
 
-Before supervising a triad, **read and apply the `herdr-agent-supervisor` skill in full** — its `SKILL.md` and everything its "Required reading" block points to (its own `core.md`, the heartbeat file for your supervisor harness, and relevant worker files). Everything below assumes you know the `supervisr` command set and the supervisor discipline. Do not dispatch, send, or supervise until that read is done.
+Before supervising a triad, **load the `herdr-agent-supervisor` skill with the Skill tool, then read and apply it in full** — its `SKILL.md` and everything its "Required reading" block points to (its own `core.md`, the heartbeat file for your supervisor harness, and relevant worker files). Everything below assumes you know the `supervisr` command set and the supervisor discipline. Do not dispatch, send, or supervise until that read is done.
 
 ## What a triad is here
 
