@@ -37,15 +37,29 @@ Run from inside the workspace that will hold the triad (your supervisor pane's w
 
 ```bash
 # Worker: Claude (Opus 5.5, xhigh) by default. --prompt carries only the idle setup framing (see below).
-supervisr dispatch worker --kind claude --prompt "<worker idle prompt>"
+worker_name=$(supervisr name) || exit
+supervisr dispatch "$worker_name" --kind claude --prompt "<worker idle prompt>"
 
 # Reviewer: Codex (GPT-6 Astra, xhigh) by default.
-supervisr dispatch reviewer --kind codex --prompt "<reviewer idle prompt>"
+reviewer_name=$(supervisr name) || exit
+supervisr dispatch "$reviewer_name" --kind codex --prompt "<reviewer idle prompt>"
 ```
 
 `supervisr dispatch` opens a new tab in your workspace (named after the agent), starts the agent with the deliberate launch defaults (model, `xhigh` effort, permissions bypassed — see the herdr-agent-supervisor skill), stamps an ownership token, waits for herdr to mark the pane interactive-ready (clearing a folder-trust dialog with `--trust-folder`), sends the idle prompt, and reports the session id. After both, `supervisr sweep` shows the triad.
 
-**Names.** herdr agent names are unique across the whole herdr session, not per workspace. `worker`/`reviewer` are fine for a single triad; if you run more than one triad in a session, name by task (`auth-worker`, `auth-reviewer`). Pick the names yourself and pass them to `dispatch`.
+**Names.** Give each new agent a lowercase first name from `supervisr name`,
+using the returned name in its idle prompt and as its dispatch name. Tabs default
+to that name. Do not use role labels or task-prefixed names. The pool matches the
+tmux first-name pool; `vera` is reserved. Selection advances a locked, shared
+pointer, skips names already used anywhere in the selected Herdr session, and
+wraps around. It does not reserve names, so abandoned suggestions need no cleanup.
+
+Herdr enforces uniqueness when the agent starts. Dispatch checks for an occupied
+name before creating a worktree or pane, but another launch can still win the race.
+If a collision occurs after pane creation, use the reported pane id to inspect
+and reuse that unused shell pane via `--pane` with a freshly requested name;
+do not disturb the agent that already owns the name or blindly repeat dispatch
+and create more tabs. Existing agents keep their names.
 
 **Worktrees.** If the task wants an isolated checkout, add `--worktree <branch>` to `dispatch` (it runs `git worktree add` under `<repo>/../wt/<repo>/<branch>` by default). Several worktrees for one task are just several dispatched panes with different `--worktree`/`--cwd` — all in the one workspace. This is the herdr-native alternative to `herdr-start-worktree` + tmux windows.
 
