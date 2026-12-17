@@ -165,7 +165,7 @@ its commands run with its own terminal's environment. Override per dispatch with
 
 ```
 supervisr resume <session-id> [--name NAME] [--cwd PATH] [--model M --effort E] \
-  [--prompt "..."] [--wait] [--parent TERMINAL | --no-parent]
+  [--prompt "..."] [--wait] [--parent TERMINAL | --no-parent] [-- EXTRA AGENT FLAGS]
 ```
 
 Brings a saved Claude or Codex session back in a new herdr-core terminal: same

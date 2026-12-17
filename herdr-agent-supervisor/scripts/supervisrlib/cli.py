@@ -643,16 +643,17 @@ class Supervisr:
             raise SystemExit(f"the session's folder {cwd or '(unknown)'} does not exist; pass --cwd")
         model = a.model or facts.get("model")
         effort = a.effort or facts.get("effort")
+        extra = list(a.agent_args or [])
         if kind == "claude":
             if not (model and effort):
                 raise SystemExit("the session has no reply on record to take the model and effort from; "
                                  "pass --model and --effort")
             argv = ["claude", "--dangerously-skip-permissions", "--model", model, "--effort", effort,
-                    "--resume", sid]
+                    *extra, "--resume", sid]
         else:
             argv = ["codex", "resume", "--no-daemon", "--yolo"]
             argv += (["-m", model] if model else []) + ([f"-c", f"model_reasoning_effort={effort}"] if effort else [])
-            argv.append(sid)
+            argv += [*extra, sid]
         print(f"resuming {kind} session {sid} ({facts['path']})")
         prompt = a.prompt or (Path(a.file).read_text(encoding="utf-8") if a.file else None)
         return self._start(kind, argv, name, cwd, prompt=prompt, expect_session=sid)
@@ -1205,7 +1206,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--prompt"); s.add_argument("--file"); s.add_argument("--wait", action="store_true")
     s.add_argument("--trust-folder", action="store_true", help="accept a folder-trust dialog for a new folder")
     s.add_argument("--timeout", type=float, default=600.0); s.add_argument("--start-timeout", type=float, default=60.0)
-    s.add_argument("agent_args", nargs="*", help="extra native agent args after --")
+    s.set_defaults(agent_args=[])  # extra native agent flags go after --, split off in main()
     _parent_options(s)
     s = add("resume", "resume a saved Claude or Codex session in a new herdr-core terminal, with the launch defaults")
     s.add_argument("session", help="the session id")
@@ -1216,6 +1217,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--prompt"); s.add_argument("--file"); s.add_argument("--wait", action="store_true")
     s.add_argument("--trust-folder", action="store_true", help="accept a folder-trust dialog")
     s.add_argument("--timeout", type=float, default=600.0); s.add_argument("--start-timeout", type=float, default=60.0)
+    s.set_defaults(agent_args=[])  # extra native agent flags go after --, split off in main()
     _parent_options(s)
     s = add("adopt", "take over an existing agent: cursor at tail (or --count N unread) + owner label")
     s.add_argument("target"); s.add_argument("--count", type=int)
@@ -1241,7 +1243,19 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
+    # Everything after `--` is passed to the agent itself (dispatch, resume), e.g.
+    # `supervisr resume <id> --name x -- --add-dir /home/user`. argparse cannot take a
+    # second positional list after the first, so it is split off here.
+    argv = list(sys.argv[1:] if argv is None else argv)
+    extra: List[str] = []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, extra = argv[:i], argv[i + 1:]
     args = parser.parse_args(argv)
+    if extra:
+        if args.cmd not in {"dispatch", "resume"}:
+            parser.error("flags after -- are passed to the agent, so only dispatch and resume take them")
+        args.agent_args = extra
     state.ensure_dirs()
     sv = Supervisr(args)
     handler = getattr(sv, f"cmd_{args.cmd}")
