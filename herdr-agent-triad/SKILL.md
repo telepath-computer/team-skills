@@ -19,7 +19,7 @@ The supervisor coordinates both. The worker and reviewer are not told about each
 
 ## Required dependency
 
-Before supervising a triad, **read and apply the `herdr-agent-supervisor` skill in full** — its `SKILL.md` and everything its "Required reading" block points to (the `herdr` skill, and this skill's own `core.md`). Everything below assumes you know the `supervisr` command set and the supervisor discipline. Do not dispatch, send, or supervise until that read is done.
+Before supervising a triad, **read and apply the `herdr-agent-supervisor` skill in full** — its `SKILL.md` and everything its "Required reading" block points to (the `herdr` skill, its own `core.md`, the heartbeat file for your supervisor harness, and relevant worker files). Everything below assumes you know the `supervisr` command set and the supervisor discipline. Do not dispatch, send, or supervise until that read is done.
 
 ## What is different from tmux-agent-triad
 
@@ -101,7 +101,7 @@ Unless the user says otherwise: supervisor = current agent (often Claude); worke
 
 ## Supervising the triad
 
-One supervisor loop covers both agents. Route with `supervisr sweep`, read deltas with `supervisr watch`, nudge with `supervisr send`. Heartbeat or nudge only the agents that actually have delegated work in flight — a reviewer sitting as idle capacity usually needs no heartbeat until a concrete review request goes out. Keep per-agent notes with `supervisr note`. Everything about pacing, verification, blocked handling, and heartbeat lifecycle is in the herdr-agent-supervisor skill (its `core.md`).
+One supervisor loop covers both agents. Route with `supervisr sweep`, read deltas with `supervisr watch`, nudge with `supervisr send`. Heartbeat or nudge only the agents that actually have delegated work in flight — a reviewer sitting as idle capacity usually needs no heartbeat until a concrete review request goes out. Keep per-agent notes with `supervisr note`. Shared supervision policy is in `herdr-agent-supervisor/core.md`; pacing and continuation mechanics are in the required heartbeat file for the supervisor's own harness.
 
 ## Teardown
 

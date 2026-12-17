@@ -11,6 +11,13 @@ Use this skill when the user asks for the herdr default setup workflow, or for "
 
 Herdr Protocol Alpha is **setup-only**. It prepares the workspace and an idle triad, then stops and waits for explicit instructions before any implementation, planning, repo inspection, or review begins.
 
+Invoking this workflow includes the request to use the supervisor harness's
+continuation mechanism when supervision begins. Read `herdr-agent-supervisor`'s
+core and the required heartbeat file for your own harness during setup. When the
+user later says to begin or delegate, follow that heartbeat file's activation
+procedure; no separate request to enable continuation is needed. Setup itself
+remains idle.
+
 The mechanical setup is two `supervisr dispatch` calls (owned by the `herdr-agent-triad` skill). Your job is to give them the right inputs, then prepare yourself to supervise. Concretely:
 
 1. Confirm the **repo** and **task** (both required).
@@ -55,7 +62,7 @@ Slugify the task the same way throughout (lowercase, non-alphanumeric runs → `
 Dispatching sets the stage. It does **not** make you competent to supervise. Before any supervision action — `supervisr sweep`/`status`, delegation, nudges, notes, heartbeats — you must have read each of these, and every downstream file each one points to, **in full, end to end. NO SKIMMING.**
 
 ```text
-the herdr-agent-supervisor skill   (and, via its Required-reading block: the herdr skill, and herdr-agent-supervisor/core.md for the supervisor stance)
+the herdr-agent-supervisor skill   (including its required herdr skill, core.md, the heartbeat file for your supervisor harness, and worker-specific files)
 the herdr-agent-triad skill
 ```
 
@@ -67,7 +74,7 @@ You can do this reading while the idle triad sits waiting; the triad does nothin
 
 Before you inspect status, send the worker a task, send the reviewer a review request, nudge, or arm a heartbeat, you must honestly answer **yes** to all of:
 
-1. Did I invoke `herdr-agent-supervisor` via the Skill tool, and read every file its Required-reading block names (the `herdr` skill and `herdr-agent-supervisor/core.md`), end to end — and redone both since my last compaction, if any?
+1. Did I invoke `herdr-agent-supervisor` via the Skill tool, and read every file its Required-reading block names (the `herdr` skill, core, the heartbeat file for my supervisor harness, and relevant worker files), end to end — and reloaded the required instructions since my last compaction, if any?
 2. Did I read `herdr-agent-triad/SKILL.md` end to end?
 
 If any answer is no — or "I read part of it," or "I'll come back to it" — **STOP** and read it in full. The tools ingest these in seconds; there is no efficiency argument for skipping, and the cost of skipping lands on the user.
