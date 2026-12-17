@@ -201,7 +201,7 @@ worker session records and pruning.
 Observe (never perturbs): `sweep` · `status <t>` · `watch <t> [--count N|--reset|--full|--force]` · `detail <t> <locator> [--raw --force]` · `recent <t> [--kind messages|tools|errors]` · `screen <t> [--lines N]`
 Act: `send <t> "msg"|--file P [--wait]` · `answer <t> <keys|text>` · `interrupt <t> [--hard]`
 Wait: `wait [t...] [--timeout S]` returns when an agent has stopped working, in whatever state (idle, done, blocked, error, exited) · `events [t...]` streams one line per status change
-Lifecycle: `dispatch …` · `resume <session-id> …` · `adopt <t> [--count N]` · `stop <t> [--close] [--forget] [--yes-really]` · `forget <t>`
+Lifecycle: `dispatch …` · `resume <session-id> …` · `adopt <t> [--count N]` · `stop <t> [--close] [--forget] [--yes-really]` · `forget <t> [--yes-really]`
 Bookkeeping: `note <t> "…" --tag T` · `notes <t>` · `prune [--days N] [--notes] [--dry-run]` · `doctor` · `setup statusline`
 
 `send --wait` waits for the turn that message started, so an agent that was idle
@@ -214,6 +214,12 @@ themselves: `--close` kills the process running the command, so a `--forget`
 alongside it never reaches its delete, and without `--close` the ctrl+c lands on
 the command sending it. `--yes-really` overrides. You cannot tear yourself down
 from inside; ending a supervisor is the developer's move, from outside.
+
+`stop` and `forget` also refuse a live agent you didn't start or adopt, whether you
+name it or give its session id. A name you gave a worker that has since ended can
+belong to another supervisor's worker now, and every supervisor files its state in
+the same place, so forgetting it would delete that supervisor's notes. To take an
+agent over, `adopt` it first. `--yes-really` overrides this too.
 
 **Teardown.** State on disk (cursor, notes, session cache, Claude context) is keyed
 by the worker's session id, not its name, and once a terminal is gone its name no

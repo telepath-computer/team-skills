@@ -514,7 +514,8 @@ the same time. Do it in that one step: state files are named by session id, and
 once the terminal is gone the name no longer resolves to anything, so
 `forget <name>` has nothing to look up. If you do end up with orphaned state,
 `forget` accepts a bare session id, and passing the old name prints the ids that
-last went by it. Orphaned state from workers that ended without teardown builds
+last went by it. Use the id, never a reused name: a name can belong to another
+supervisor's live worker by now, and `forget` refuses one you didn't start or adopt. Orphaned state from workers that ended without teardown builds
 up until someone clears it with `supervisr prune`; that is the developer's call,
 not yours — report what `doctor` says about it rather than running it. A worker
 whose session is worth keeping but whose terminal you want gone can simply be

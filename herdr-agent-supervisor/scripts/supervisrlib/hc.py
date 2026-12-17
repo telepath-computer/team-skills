@@ -428,6 +428,11 @@ class Context:
         return bool(self.pane_id)
 
 
+def is_mine(a: Dict[str, Any], me: Optional[str]) -> bool:
+    """True if the terminal `me` started or adopted agent `a`, or is its parent."""
+    return bool(me) and (a.get("owner") == me or a.get("parent") == me)
+
+
 class Scope:
     """Which agents a command sees: a filter over herdr-core's terminals, never a registry.
 
@@ -443,8 +448,7 @@ class Scope:
         self.include_self = include_self
 
     def _mine(self, a: Dict[str, Any]) -> bool:
-        me = self.ctx.pane_id
-        return bool(me) and (a.get("owner") == me or a.get("parent") == me)
+        return is_mine(a, self.ctx.pane_id)
 
     def describe(self) -> str:
         if self.all:

@@ -26,7 +26,7 @@ from . import sessions, state
 from . import where as where_mod
 from .adapters import SUPPORTED_KINDS, Source, adapter_for
 from .hc import (KIND_LABEL, OWNER_LABEL, SPACE_LABEL, Client, Context, HcError, Scope, ScopeError,
-                 agent_label, stopped, wait_for)
+                 agent_label, is_mine, stopped, wait_for)
 from .names import next_name
 from .render import (MAX_RENDERED_CHARS, RECENT_COUNT_DEFAULT, clip_overview, fmt_tokens, overview_page,
                      render_entries, render_overview)
@@ -936,12 +936,37 @@ class Supervisr:
         raise SystemExit(f"error: {agent_label(agent)} is this terminal ({pane_id}) — refusing: {why}. "
                          f"Pass --yes-really to do it anyway.")
 
+    def refuse_others(self, agent: Dict[str, Any]) -> None:
+        """Refuse to stop or forget a live agent this supervisor didn't start or adopt.
+
+        Names are unique only among live terminals, so a name you gave a worker that is
+        gone can now belong to another supervisor's worker, and every supervisor files
+        its state in the same place. `forget` would delete that supervisor's notes, which
+        nothing can rebuild, and `stop` would end its worker. `adopt` an agent to take
+        it over.
+        """
+        if is_mine(agent, self.ctx.pane_id) or getattr(self.args, "yes_really", False):
+            return
+        holder = agent.get("owner") or agent.get("parent")
+        whose = f"belongs to the supervisor in {holder}" if holder else "isn't one you started or adopted"
+        raise SystemExit(f"error: {agent_label(agent)} is a live agent that {whose}. "
+                         f"`supervisr adopt` it first to take it over, or pass --yes-really to do it anyway.")
+
+    def live_agent_by_sid(self, sid: str) -> Optional[Dict[str, Any]]:
+        """The live agent whose session is `sid`, if a terminal still runs it."""
+        try:
+            agents = self.client.agents()
+        except HcError:
+            return None
+        return next((a for a in agents if self.sid_of(a) == sid), None)
+
     def cmd_stop(self) -> int:
         a = self.args
         agent = self.agent(a.target)
         label = agent_label(agent)
         pane_id = agent.get("pane_id")
         self.refuse_self(agent, pane_id)
+        self.refuse_others(agent)
         # Resolve the session id up front: once the terminal is gone, nothing maps
         # `label` to the id its state is filed under.
         sid = self.sid_of(agent)
@@ -977,7 +1002,10 @@ class Supervisr:
         try:
             agent = self.client.agent_get(t)
         except HcError:
-            agent = None
+            # Not a live name or address: it may still be the session id of a live agent.
+            agent = self.live_agent_by_sid(t)
+        if agent is not None:
+            self.refuse_others(agent)
         # A live agent resolves to its session id; otherwise the argument is taken
         # to be a session id already, which is how state files are named.
         sid = (self.sid_of(agent) if agent is not None else None) or t
@@ -1245,8 +1273,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--forget", action="store_true",
                    help="also drop this agent's cursor, notes, and cache (resolved before the terminal ends)")
     s.add_argument("--yes-really", action="store_true",
-                   help="allow targeting the terminal this command runs in, which ends the session")
+                   help="allow targeting the terminal this command runs in, which ends the session, "
+                        "or a live agent you didn't start or adopt")
     s = add("forget", "drop cursor, notes, and cache for an agent or session id"); s.add_argument("target")
+    s.add_argument("--yes-really", action="store_true",
+                   help="allow forgetting a live agent you didn't start or adopt")
     s = add("prune", "drop state for sessions not running in herdr-core")
     s.add_argument("--days", type=float, default=PRUNE_AFTER_DAYS,
                    help=f"only state untouched this long (default {PRUNE_AFTER_DAYS})")

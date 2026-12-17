@@ -343,15 +343,18 @@ class StubClient:
     """Enough of the hc client for stop/forget: one agent, recorded calls."""
 
     def __init__(self, agents=None):
-        self.agents = agents or {}
+        self._agents = agents or {}
         self.closed = []
         self.sent_keys = []
 
     def agent_get(self, target):
         try:
-            return self.agents[target]
+            return self._agents[target]
         except KeyError:
             raise HcError("agent_not_found", f"no agent {target}")
+
+    def agents(self):
+        return list(self._agents.values())
 
     def kill(self, pane_id):
         self.closed.append(pane_id)
@@ -396,7 +399,7 @@ class ForgetTests(unittest.TestCase):
     def test_stop_close_pane_forget_drops_state(self):
         sid = "sid-stop-forget"
         seed_state(sid, "worker")
-        client = StubClient({"worker": {"name": "worker", "pane_id": "w1:pM",
+        client = StubClient({"worker": {"name": "worker", "pane_id": "w1:pM", "parent": "w1:p1",
                                         "agent_session": {"value": sid}}})
         s = supervisr_with(client, target="worker", close=True, forget=True)
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -412,7 +415,7 @@ class ForgetTests(unittest.TestCase):
         # carry the session id or it suggests a command that cannot work.
         sid = "sid-stop-hint"
         seed_state(sid, "worker")
-        client = StubClient({"worker": {"name": "worker", "pane_id": "w1:pM",
+        client = StubClient({"worker": {"name": "worker", "pane_id": "w1:pM", "parent": "w1:p1",
                                         "agent_session": {"value": sid}}})
         s = supervisr_with(client, target="worker", close=True, forget=False)
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -453,6 +456,70 @@ class ForgetTests(unittest.TestCase):
         self.assertIn("No cached session ever went by", text)
 
 
+class OthersAgentTests(unittest.TestCase):
+    """A name or session id can belong to another supervisor's live worker: stop and
+    forget refuse it, since forget would delete that supervisor's notes."""
+
+    def client(self):
+        return StubClient({
+            "theirs": {"name": "theirs", "pane_id": "w9:pT", "parent": "w9:p9",
+                       "agent_session": {"value": "sid-theirs"}},
+            "adopted": {"name": "adopted", "pane_id": "w9:pA", "owner": "w1:p1",
+                        "agent_session": {"value": "sid-adopted"}},
+            "loose": {"name": "loose", "pane_id": "w1:pL",
+                      "agent_session": {"value": "sid-loose"}},
+        })
+
+    def test_forget_by_name_refuses_another_supervisors_agent(self):
+        seed_state("sid-theirs", "theirs")
+        s = supervisr_with(self.client(), target="theirs")
+        with self.assertRaises(SystemExit) as e:
+            s.cmd_forget()
+        self.assertIn("belongs to the supervisor in w9:p9", str(e.exception))
+        self.assertIn("--yes-really", str(e.exception))
+        self.assertTrue(state.notes_path("sid-theirs").exists())
+        self.assertTrue(state.cursor_path("sid-theirs").exists())
+
+    def test_forget_by_session_id_refuses_another_supervisors_live_agent(self):
+        seed_state("sid-theirs", "theirs")
+        s = supervisr_with(self.client(), target="sid-theirs")
+        with self.assertRaises(SystemExit):
+            s.cmd_forget()
+        self.assertTrue(state.notes_path("sid-theirs").exists())
+
+    def test_forget_refuses_an_agent_nobody_started_or_adopted(self):
+        seed_state("sid-loose", "loose")
+        s = supervisr_with(self.client(), target="loose")
+        with self.assertRaises(SystemExit) as e:
+            s.cmd_forget()
+        self.assertIn("isn't one you started or adopted", str(e.exception))
+        self.assertTrue(state.notes_path("sid-loose").exists())
+
+    def test_forget_an_adopted_agent(self):
+        seed_state("sid-adopted", "adopted")
+        s = supervisr_with(self.client(), target="adopted")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(s.cmd_forget(), 0)
+        self.assertFalse(state.notes_path("sid-adopted").exists())
+
+    def test_forget_yes_really_overrides(self):
+        seed_state("sid-theirs", "theirs")
+        s = supervisr_with(self.client(), target="theirs", yes_really=True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(s.cmd_forget(), 0)
+        self.assertFalse(state.notes_path("sid-theirs").exists())
+
+    def test_stop_refuses_another_supervisors_agent(self):
+        seed_state("sid-theirs", "theirs")
+        client = self.client()
+        s = supervisr_with(client, target="theirs", close=True, forget=True, yes_really=False)
+        with self.assertRaises(SystemExit):
+            s.cmd_stop()
+        self.assertEqual(client.closed, [], "another supervisor's worker must not be closed")
+        self.assertEqual(client.sent_keys, [])
+        self.assertTrue(state.notes_path("sid-theirs").exists())
+
+
 class SelfTargetTests(unittest.TestCase):
     def me(self, **argv):
         # The stub agent occupies w1:p1, the same pane the supervisor runs in.
@@ -483,7 +550,7 @@ class SelfTargetTests(unittest.TestCase):
         self.assertFalse(state.cursor_path("sid-self").exists())
 
     def test_another_pane_is_unaffected(self):
-        client = StubClient({"worker": {"name": "worker", "pane_id": "w1:pM",
+        client = StubClient({"worker": {"name": "worker", "pane_id": "w1:pM", "parent": "w1:p1",
                                         "agent_session": {"value": "sid-other-pane"}}})
         s = supervisr_with(client, own_pane="w1:p1", target="worker",
                            close=True, forget=False, yes_really=False)
