@@ -99,7 +99,7 @@ For test failures specifically, do not "fix" them by editing tests to match new 
 
 ### 6. Document the reconciliation
 
-The merge commit message (or the PR description if the merge is squash-merged) must enumerate, in this order:
+The merge commit message must enumerate, in this order:
 
 1. **Policies from your branch and how each was applied across the merged tree** — including any files added by main where the policy was applied.
 2. **Policies/changes from main and how each was reconciled** against your branch.
@@ -145,5 +145,5 @@ The tells of a lazy merge in review:
 - [ ] I have audited the merged tree against each policy, including files I did not touch and files the other side added.
 - [ ] I have resolved git-flagged textual conflicts by composing both intents, not by picking sides.
 - [ ] Build, type-check, tests, and lint are green on the merged tree.
-- [ ] My merge commit / PR message documents the policy reconciliation, not just the conflict resolution.
+- [ ] My merge commit message documents the policy reconciliation, not just the conflict resolution.
 - [ ] I am confident the merged tree is logically coherent — not just compilable.
