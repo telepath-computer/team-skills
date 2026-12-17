@@ -107,7 +107,7 @@ belong in assignments and task labels belong on workspaces and worktrees.
 supervisr sweep                 # one line per agent; verdict, unread, ctx%, latest intent
 supervisr watch <name>          # only for rows with unread>0 or a status worth reading
 # decide, then:
-supervisr send <name> "..."     # nudge via herdr; refuses blocked; --wait to confirm+settle
+supervisr send <name> "Continue."  # default continuation nudge; refuses blocked
 ```
 
 `sweep` is your routing view — cheap, never moves a cursor. Read through `watch`

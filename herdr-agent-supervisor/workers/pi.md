@@ -79,14 +79,6 @@ supervisr screen <name> --lines 30    # look for compaction text
 
 herdr persists; a restart relaunches with `pi --session <id>` from the reported session. No pause/resume CLI. Resuming restores the model/level the session was launched with (pi persists `model_change`), so no `--model` at resume. End with `supervisr stop <name> --close-pane`.
 
-## 9. Kickoff additions (Pi)
+## 9. Kickoff facts (Pi)
 
-Append to the core kickoff:
-
-```
-9. You were launched with an explicit model (e.g. openai-codex/gpt-5.6-sol:xhigh), which sets your
-   reasoning level; use pi --thinking only to raise effort beyond the launch setting.
-10. The supervisor reads your active-branch JSONL (via supervisr) and can read your pane.
-11. When you complete a phase, summarize in a final assistant turn so the done signal is clear.
-12. Prefer several shorter tool calls over one long silent reasoning burst.
-```
+Do not append a fixed harness checklist. If it matters to the assignment, Pi was launched with an explicit model and reasoning level, and the supervisor reads its active-branch transcript through supervisr. Ask for a clear final report only when the assignment would otherwise lack a reliable done signal; let the worker choose its reasoning and tool-call structure.

@@ -119,6 +119,8 @@ A dispatch is one paragraph: the outcome wanted, where the work lives, the decis
 
 The test before sending: strike every sentence the agent could have worked out for itself. What remains is the brief.
 
+Treat the urge to enumerate as a serious failure signal. Supervisors have a strong bias toward turning what they observed into a list of what the worker should do next. That list is not harmless clarification: it replaces the worker's judgment with the supervisor's partial reconstruction of the task. Do not convert a progress report into a remainder checklist. Do not name steps merely because you can see them.
+
 ## Nudge taxonomy
 
 **Nudge when** all four hold:
@@ -135,13 +137,29 @@ The test before sending: strike every sentence the agent could have worked out f
 
 A nudge is "keep going on established work," not "find something to work on."
 
-## How to write a good nudge
+## How to write a continuation nudge
 
-- **Minimal beats maximal.** If the worker already has clear instructions, a single "Continue." beats restating the task. Restating risks contradicting, narrowing, or garbling existing guidance.
-- **Make success and failure gates explicit.** Bad: "Run the tests, then refactor." Good: "Run the tests. If all pass, proceed to refactor. If any fail, diagnose and fix before moving on."
-- **Always specify failure behavior.** Agents optimize for forward progress. If you don't say what to do on failure, they may skip past it or paper over it.
-- **Avoid ambiguous chaining.** "Do X then Y" is ambiguous when Y depends on X succeeding. Use: "Do X. If X succeeds, proceed to Y."
-- **Be specific about "done."** Not "keep going until it's done" but "keep going until all unit tests, type-check, and E2E tests pass." A done condition is a verifiable gate, not a rubric for the deliverable — see "Delegate the judgment, not just the lookup."
+A continuation nudge resumes the established assignment. It does not restate, decompose, or finish thinking through that assignment for the worker. The default nudge is exactly:
+
+> Continue.
+
+If an unrelated or accidental message interrupted the worker, say only what happened and resume the assignment:
+
+> That message was accidental. Continue.
+
+Add more only when conveying new external information the worker cannot derive or correcting clear drift from the established assignment. State the new fact or correction, then stop. Do not append a plan.
+
+Never enumerate remaining steps, files, validations, cleanup, sequencing, failure handling, or completion criteria that the worker can derive. Never turn transcript observations into a checklist for the worker. Never use a nudge to repeat the original assignment in more detail. If the message starts becoming a list, delete the list and send `Continue.`
+
+A genuinely new supervisor-owned instruction, such as a specific verification request under the verification ladder, is not a continuation nudge. Ask only for that result. Do not attach a reconstruction of the worker's remaining job.
+
+Bad:
+
+> Finish the desktop validation, clean temporary files, commit the result, and report the exact commands.
+
+Good:
+
+> Continue.
 
 ## Idle taxonomy
 
@@ -168,11 +186,11 @@ When you need to verify a worker claim or check something the worker hasn't repo
 Often the simplest correct path. The worker is already in the right environment, on the right branch, with the right uncommitted state. Ask it to do the validation, report the result, and continue.
 
 ```
-supervisr send <id> "Before continuing: run the unit tests for the auth module and report pass/fail. Then proceed with the refactor."
+supervisr send <id> "Run the unit tests for the auth module and report pass/fail."
 ```
 
 ```
-supervisr send <id> "Pause and run 'cargo check'. Report any errors. If clean, continue with the migration."
+supervisr send <id> "Run 'cargo check' and report the result."
 ```
 
 This works well when:
@@ -180,7 +198,7 @@ This works well when:
 - You trust the worker to actually run it and report honestly (verify against the persisted entries afterward).
 - The worker has the necessary context loaded already, which avoids you re-deriving environment.
 
-Be explicit about failure behavior — "if X passes, do Y; if X fails, stop and report" — per the nudge guidance above. After the worker reports, follow up with `supervisr send <id> "Continue."` so it doesn't sit waiting on you.
+Ask for the validation result without prescribing what the worker should do afterward. Once the worker reports, decide the supervisor's next action. If the established assignment remains active and no new direction is needed, follow up with `supervisr send <id> "Continue."`.
 
 ### Rung 2: spawn a subagent for independent verification
 
@@ -469,7 +487,7 @@ End each supervision cycle with a short reply that **narrates what the worker di
 
 > The errors leaf produced the first behavioral signal of the lap — a p2 + p3 that go past the prior reviewer's same-area finding. The p2 (commit 6836276) isn't just "add the missing code"; the slug suggests the error-code classification itself needs rework. Worker then opened `logging`, read spec + first two test files, mid-investigation. Holding.
 
-> Worker has been idle 3 fires since closing the auth slice. No new commits, no nudges yet. Likely waiting on direction — sending "Continue with the migration slice next." Nudged.
+> Worker has been idle 3 fires since reporting progress on the established assignment. No new commits, no nudges yet — sending "Continue." Nudged.
 
 > Worker finished the final fixes, reviewer accepted them, and required validation passed. The task and handoff are complete. Concluding supervision.
 
@@ -558,20 +576,12 @@ whose session is worth keeping but whose pane you want gone can simply be closed
 
 **Cwd matters at resume time.** Agents inherit cwd from the resuming process, and the session metadata remembers the cwd it was created in. Resume to the stored cwd. For pi/claude workers that cwd is the stable worktrees' parent folder, so resuming there remains correct even after the task worktree has rotated or been deleted — the agent's worktree comes from its briefs, not its cwd. Only codex workers (launched inside the worktree by exception) may need `--cwd` after worktree deletion; passing `--cwd` also re-resolves and rewrites the stored transcript path by session id, or refuses if it can't.
 
-## Kickoff message template
+## Kickoff messages
 
-When launching the worker into implementation, be explicit about freedoms:
+A kickoff states the outcome, where the work lives, and only the decisions or constraints the worker cannot discover there. It is not a work breakdown. Do not send a fixed numbered checklist.
 
-```
-1. You have FULL freedom on this machine. sudo, install, modify, restart.
-2. [Concrete environment details — what's running, where source is]
-3. Your shell starts in the worktrees' parent folder; your assigned worktree is
-   [path] — always cd into it explicitly / use absolute paths for repo commands.
-4. The spec is at [path]. Update it if reality differs.
-5. Source for dependencies is at [path] if you need to read them.
-6. For anything not specified — make a decision and move forward.
-7. Commit and push as you go.
-8. When you hit a wall, say so clearly — do not spin.
-```
+A useful shape is one short paragraph:
 
-Per-kind kickoff additions live in this skill's `workers.md`.
+> You own [outcome] in [worktree]. [Only unavailable external decision or constraint.] Decide how to do the work. Report when the assignment is complete or genuinely blocked.
+
+Mention access, the working directory, governing documents, dependency sources, version-control expectations, or harness behavior only when that fact is not discoverable or the user made a decision the worker cannot infer. Per-kind files describe available harness facts; they are not text to append automatically.

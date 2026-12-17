@@ -68,12 +68,6 @@ The percentage is one signal alongside session depth, tool-turn count, coherence
 
 herdr persists the pane; there is no pause/resume CLI. Detaching herdr keeps Claude running, and a herdr server restart relaunches it with `claude --resume <id>` from the reported session id — the observation cursor (keyed by that session id) survives untouched. To end it, `supervisr stop <name> --close-pane`.
 
-## 9. Kickoff additions (Claude)
+## 9. Kickoff facts (Claude)
 
-Append to the core kickoff:
-
-```
-9. You are running with --dangerously-skip-permissions; permission prompts will not block you.
-10. Use TaskCreate / TaskUpdate liberally to track progress; the supervisor reads them.
-11. When you compact, it's fine — the supervisor's cursor survives compaction.
-```
+Do not append a fixed harness checklist. If it matters to the assignment, the worker is running with `--dangerously-skip-permissions`, and the supervisor's observation cursor survives compaction. Let the worker decide whether and how to track its own progress.

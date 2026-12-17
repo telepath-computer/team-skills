@@ -64,12 +64,6 @@ limits; the supervisor relays findings and directs implementation.
 
 herdr persists; a restart relaunches with `codex resume <id>` from the reported session id. No pause/resume CLI. End with `supervisr stop <name> --close-pane`. (`codex exec resume <thread-id>` remains available for a one-shot supervisor verification query outside the TUI.)
 
-## 9. Kickoff additions (Codex)
+## 9. Kickoff facts (Codex)
 
-Append to the core kickoff:
-
-```
-9. You are running with --yolo; sandboxing and approvals are off, you have full access.
-10. The supervisor reads your rollout JSONL (via supervisr) and can read your pane.
-11. When done, end your final turn with a clear summary — task_complete + assistant text is the done signal.
-```
+Do not append a fixed harness checklist. If it matters to the assignment, Codex is running with `--yolo`, and the supervisor reads its rollout through supervisr. Ask for a clear final report only when the assignment would otherwise lack a reliable done signal; `task_complete` plus assistant text is the normal signal.
